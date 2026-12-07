@@ -2541,11 +2541,17 @@ async def api_wifi_connect(payload: WifiConnectRequest) -> dict[str, Any]:
 # GenieACS Lab Backend APIs
 # ---------------------------------------------------------------------------
 
-GENIEACS_DIR = "/sdcard/Download/adb_toolbox_genieacs"
+# ---------------------------------------------------------------------------
+# GenieACS Lab Backend APIs
+# ---------------------------------------------------------------------------
+
+GENIEACS_DIR = "/data/local/tmp/adb_toolbox_genieacs"
 
 INSTALL_GENIEACS_SH = r"""#!/data/data/com.termux/files/usr/bin/bash
-mkdir -p /sdcard/Download/adb_toolbox_genieacs
-exec > >(tee -a /sdcard/Download/adb_toolbox_genieacs/install.log) 2>&1
+mkdir -p /data/local/tmp/adb_toolbox_genieacs
+touch /data/local/tmp/adb_toolbox_genieacs/install.log
+chmod 666 /data/local/tmp/adb_toolbox_genieacs/install.log
+exec > >(tee -a /data/local/tmp/adb_toolbox_genieacs/install.log) 2>&1
 echo "=== GenieACS Installation Started at $(date) ==="
 
 pkg update -y && pkg install -y proot-distro curl wget git proot nodejs-lts
@@ -2614,13 +2620,15 @@ echo "GenieACS services stopped."
 EOF
 chmod +x /opt/genieacs/stop.sh
 
-echo "=== GenieACS Installation Completed Successfully == =I="
+echo "=== GenieACS Installation Completed Successfully ==="
 '
 """
 
 CONTROL_GENIEACS_SH = r"""#!/data/data/com.termux/files/usr/bin/bash
-mkdir -p /sdcard/Download/adb_toolbox_genieacs
-exec > >(tee -a /sdcard/Download/adb_toolbox_genieacs/runtime.log) 2>&1
+mkdir -p /data/local/tmp/adb_toolbox_genieacs
+touch /data/local/tmp/adb_toolbox_genieacs/runtime.log
+chmod 666 /data/local/tmp/adb_toolbox_genieacs/runtime.log
+exec > >(tee -a /data/local/tmp/adb_toolbox_genieacs/runtime.log) 2>&1
 ACTION="$1"
 echo "=== GenieACS Control Action: $ACTION at $(date) ==="
 
@@ -2650,15 +2658,18 @@ class GenieCpeTaskRequest(BaseModel):
     task: str = Field(..., min_length=1)
 
 def _termux_run(serial: str, script_path: str) -> dict[str, Any]:
+    # Ensure staging directory in /data/local/tmp exists and is accessible
+    adb_shell(serial, "mkdir -p /data/local/tmp/adb_toolbox_genieacs && chmod 777 /data/local/tmp/adb_toolbox_genieacs", timeout=5)
     # Push scripts
-    run_adb(["push", script_path, "/sdcard/Download/adb_toolbox_genieacs/script.sh"], serial=serial)
+    run_adb(["push", script_path, "/data/local/tmp/adb_toolbox_genieacs/script.sh"], serial=serial)
+    adb_shell(serial, "chmod 755 /data/local/tmp/adb_toolbox_genieacs/script.sh", timeout=5)
     # Execute via Termux RunCommandService
     cmd = [
         "-s", serial, "shell", "am", "startservice", "--user", "0",
         "-n", "com.termux/com.termux.app.RunCommandService",
         "-a", "com.termux.RUN_COMMAND",
         "--es", "com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash",
-        "--esa", "com.termux.RUN_COMMAND_ARGUMENTS", "/sdcard/Download/adb_toolbox_genieacs/script.sh",
+        "--esa", "com.termux.RUN_COMMAND_ARGUMENTS", "/data/local/tmp/adb_toolbox_genieacs/script.sh",
         "--es", "com.termux.RUN_COMMAND_WORKDIR", "/data/data/com.termux/files/home",
         "--ez", "com.termux.RUN_COMMAND_BACKGROUND", "true"
     ]
@@ -2669,7 +2680,6 @@ def _termux_run(serial: str, script_path: str) -> dict[str, Any]:
 async def api_genieacs_status(serial: str) -> dict[str, Any]:
     serial = _need_device(serial)
     def _work() -> dict[str, Any]:
-        # Get LAN IP
         ip_proc = adb_shell(serial, "ip -4 addr show wlan0 || ip -4 addr show ap0 || ip route get 1.1.1.1", timeout=10)
         lan_ip = "127.0.0.1"
         for line in (ip_proc.stdout or "").splitlines():
@@ -2686,7 +2696,6 @@ async def api_genieacs_status(serial: str) -> dict[str, Any]:
                         lan_ip = parts[idx+1]
                         break
 
-        # Get Wi-Fi MAC
         mac_proc = adb_shell(serial, "cat /sys/class/net/wlan0/address 2>/dev/null || ip link show wlan0", timeout=5)
         wifi_mac = "00:00:00:00:00:00"
         for line in (mac_proc.stdout or "").splitlines():
@@ -2696,13 +2705,11 @@ async def api_genieacs_status(serial: str) -> dict[str, Any]:
                     wifi_mac = match.group(0)
                     break
 
-        # Get public IP via phone curl
         pub_proc = adb_shell(serial, "curl -s --max-time 3 https://api.ipify.org || echo ''", timeout=5)
         public_ip = (pub_proc.stdout or "").strip()
         if not public_ip or len(public_ip) > 15:
             public_ip = lan_ip
 
-        # Check UI port forward or local health
         ui_ready = False
         try:
             import urllib.request
@@ -2726,15 +2733,13 @@ async def api_genieacs_status(serial: str) -> dict[str, Any]:
 async def api_genieacs_bootstrap(payload: GenieDeviceRequest) -> dict[str, Any]:
     serial = _need_device(payload.serial)
     def _work() -> dict[str, Any]:
-        # Enable allow-external-apps in Termux
-        props_cmd = 'mkdir -p ~/.termux && grep -q "allow-external-apps" ~/.termux/termux.properties 2>/dev/null || echo "allow-external-apps = true" >> ~/.termux/termux.properties && termux-reload-settings'
-        adb_shell(serial, f"su -c '{props_cmd}' || run-as com.termux sh -c '{props_cmd}' || true", timeout=10)
-        # Launch termux app via monkey
+        # Launch Termux to foreground
         run_adb(["shell", "monkey", "-p", "com.termux", "-c", "android.intent.category.LAUNCHER", "1"], timeout=10)
-        time.sleep(2)
-        # Type props command via input
-        adb_shell(serial, "input text 'mkdir\\ -p\\ ~/.termux\\ &&\\ grep\\ -q\\ \\\"allow-external-apps\\\"\\ ~/.termux/termux.properties\\ 2>/dev/null\\ ||\\ echo\\ \\\"allow-external-apps\\ =\\ true\\\"\\ >>\\ ~/.termux/termux.properties\\ &&\\ termux-reload-settings'", timeout=10)
-        adb_shell(serial, "input keyevent 66", timeout=5)
+        time.sleep(2.0)
+        # Send input text with %s for spaces (no quotes, no backslashes)
+        cmd_text = "mkdir%s-p%s~/.termux%s&&%secho%sallow-external-apps=true%s>>%s~/.termux/termux.properties%s&&%stermux-reload-settings"
+        run_adb(["shell", "input", "text", cmd_text], serial=serial, timeout=10)
+        run_adb(["shell", "input", "keyevent", "66"], serial=serial, timeout=5)
         return {"ok": True}
     return await asyncio.to_thread(_work)
 
@@ -2742,20 +2747,16 @@ async def api_genieacs_bootstrap(payload: GenieDeviceRequest) -> dict[str, Any]:
 async def api_genieacs_provision(payload: GenieDeviceRequest) -> dict[str, Any]:
     serial = _need_device(payload.serial)
     def _work() -> dict[str, Any]:
-        # Disable Samsung One UI phantom process killer
         adb_shell(serial, "settings put global settings_enable_monitor_phantom_procs false", timeout=5)
         adb_shell(serial, "device_config set_sync_disabled_for_tests persistent", timeout=5)
         adb_shell(serial, "device_config put activity_manager max_phantom_processes 2147483647", timeout=5)
         adb_shell(serial, "cmd deviceidle whitelist +com.termux", timeout=5)
 
-        # Write install script locally
         script_file = TOOLS_DIR / "install_genieacs.sh"
         script_file.write_text(INSTALL_GENIEACS_SH, encoding="utf-8")
         
-        # Execute via Termux RunCommandService
         res = _termux_run(serial, str(script_file))
         
-        # Setup ADB port forwards
         run_adb(["forward", "tcp:3000", "tcp:3000"], serial=serial)
         run_adb(["forward", "tcp:7547", "tcp:7547"], serial=serial)
         run_adb(["forward", "tcp:7557", "tcp:7557"], serial=serial)
@@ -2770,8 +2771,6 @@ async def api_genieacs_service(payload: GenieServiceRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Invalid action")
     def _work() -> dict[str, Any]:
         script_file = TOOLS_DIR / "control_genieacs.sh"
-        control_script = f"""#!/data/data/com.termux/files/usr/bin/bash\n/sdcard/Download/adb_toolbox_genieacs/script.sh {action}\n"""
-        # Wait, let's write control script with argument
         full_control = CONTROL_GENIEACS_SH.replace('"$1"', f"'{action}'")
         script_file.write_text(full_control, encoding="utf-8")
         res = _termux_run(serial, str(script_file))
@@ -2791,23 +2790,19 @@ async def api_genieacs_forward(payload: GenieDeviceRequest) -> dict[str, Any]:
 @app.get("/api/genieacs/network-check")
 async def api_genieacs_netcheck(serial: str, port: int = 7547) -> dict[str, Any]:
     serial = _need_device(serial)
-    # Get status info first
     status = await api_genieacs_status(serial)
     public_ip = status["public_ip"]
     lan_ip = status["lan_ip"]
     wifi_mac = status["wifi_mac"]
 
-    # Test tcp reachability externally via python urllib or socket to public_ip:port
     reachable = False
     message = "Port is closed or unreachable from internet (CGNAT or router port-forward not set up)."
     import socket
     try:
-        # Check if we can connect to public ip:port from host
         with socket.create_connection((public_ip, port), timeout=3):
             reachable = True
             message = "Port 7547 is reachable from the public internet!"
     except Exception:
-        # If public ip is same as lan ip or router loopback fails
         message = f"Could not reach {public_ip}:{port} from host. Ensure router port-forwarding (TCP {port} -> {lan_ip}:{port}) is enabled on your router."
 
     return {
@@ -2828,7 +2823,7 @@ async def api_genieacs_logs(serial: str, type: str = "install") -> StreamingResp
         last_lines = []
         while True:
             try:
-                proc = await asyncio.to_thread(run_adb, ["shell", f"cat /sdcard/Download/adb_toolbox_genieacs/{log_name} 2>/dev/null || echo ''"], serial=serial, timeout=5)
+                proc = await asyncio.to_thread(run_adb, ["shell", f"cat /data/local/tmp/adb_toolbox_genieacs/{log_name} 2>/dev/null || echo ''"], serial=serial, timeout=5)
                 content = proc.stdout or ""
                 lines = content.splitlines()
                 if lines != last_lines:
@@ -2849,7 +2844,6 @@ async def api_genieacs_logs(serial: str, type: str = "install") -> StreamingResp
 @app.get("/api/genieacs/devices")
 async def api_genieacs_cpe_list(serial: str) -> dict[str, Any]:
     serial = _need_device(serial)
-    # Query GenieACS NBI API via localhost:7557 forwarded port
     import urllib.request
     devices = []
     try:
@@ -2867,7 +2861,6 @@ async def api_genieacs_cpe_list(serial: str) -> dict[str, Any]:
                 "_ip": d.get("_ip", "—")
             })
     except Exception:
-        # Fallback empty or mock if NBI offline
         pass
     return {"devices": devices}
 
@@ -2889,49 +2882,3 @@ async def api_genieacs_cpe_task(payload: GenieCpeTaskRequest) -> dict[str, Any]:
         return {"ok": True, "status": res.status}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
-
-@app.get("/")
-async def index() -> FileResponse:
-    return FileResponse(STATIC_DIR / "index.html")
-
-
-@app.get("/wifi")
-async def wifi_page() -> FileResponse:
-    return FileResponse(STATIC_DIR / "tools" / "wifi" / "index.html")
-
-
-@app.get("/speedtest")
-async def speedtest_page() -> FileResponse:
-    return FileResponse(STATIC_DIR / "tools" / "speedtest" / "index.html")
-
-
-if STATIC_DIR.exists():
-    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
-
-
-# ---------------------------------------------------------------------------
-# CLI
-# ---------------------------------------------------------------------------
-
-
-def main() -> None:
-    global BIND_HOST, BIND_PORT
-    parser = argparse.ArgumentParser(description=APP_NAME)
-    parser.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1)")
-    parser.add_argument("--port", type=int, default=8080, help="Port (default: 8080)")
-    parser.add_argument("--open", action="store_true", help="Open the dashboard in a browser")
-    args = parser.parse_args()
-    BIND_HOST = args.host
-    BIND_PORT = args.port
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.reconfigure(encoding="utf-8", errors="replace")
-        except (AttributeError, ValueError):
-            pass
-    if args.open:
-        threading.Timer(1.2, lambda: webbrowser.open(f"http://localhost:{args.port}")).start()
-    uvicorn.run(app, host=args.host, port=args.port)
-
-
-if __name__ == "__main__":
-    main()
