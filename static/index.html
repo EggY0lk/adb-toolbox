@@ -90,6 +90,48 @@
     .note{margin-top:22px;padding:14px 16px;border:1px solid var(--border);border-radius:12px;background:rgba(255,255,255,.02);color:var(--muted);font-size:12px;line-height:1.7}
     .note strong{color:#dbe5f1}
 
+    /* ADB setup */
+    .setup-card{margin-top:22px;padding:18px 18px 16px;border:1px solid var(--border);border-radius:16px;background:linear-gradient(180deg,rgba(255,255,255,.03),rgba(255,255,255,.015));}
+    .setup-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:14px}
+    .setup-head h3{margin:0;font-size:14px;font-weight:700}
+    .setup-head p{margin:4px 0 0;font-size:12px;color:var(--muted);line-height:1.6}
+    .setup-actions{display:flex;gap:8px;flex-wrap:wrap}
+    .btn{
+      appearance:none;border:1px solid var(--border);background:rgba(255,255,255,.04);color:var(--text);
+      padding:9px 13px;border-radius:9px;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;
+    }
+    .btn:hover{background:rgba(255,255,255,.08);border-color:var(--border2)}
+    .btn:disabled{opacity:.6;cursor:wait}
+    .btn.primary{background:#1d4ed8;border-color:#1d4ed8;color:#fff}
+    .btn.primary:hover{background:#2563eb}
+    .btn.ghost{background:transparent}
+    .setup-grid{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:14px}
+    .setup-box{padding:14px;border:1px solid var(--border);border-radius:12px;background:rgba(0,0,0,.18);min-width:0}
+    .status-row{display:flex;align-items:center;gap:10px;min-width:0}
+    .status-dot{width:10px;height:10px;border-radius:50%;background:#64748b;flex:0 0 auto;box-shadow:0 0 0 4px rgba(100,116,139,.12)}
+    .status-dot.ok{background:#34d399;box-shadow:0 0 0 4px rgba(52,211,153,.12)}
+    .status-dot.warn{background:#fbbf24;box-shadow:0 0 0 4px rgba(251,191,36,.12)}
+    .status-dot.bad{background:#f87171;box-shadow:0 0 0 4px rgba(248,113,113,.12)}
+    .status-title{font-size:13px;font-weight:700;color:#fff}
+    .status-sub{font-size:11px;color:var(--muted);margin-top:2px}
+    .kv{display:grid;grid-template-columns:90px minmax(0,1fr);gap:6px 10px;margin-top:12px;font-size:11px}
+    .kv .k{color:var(--muted2)}
+    .kv .v{color:#cbd5e1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .kv .v.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:10px}
+    .setup-msg{margin-top:10px;padding:9px 10px;border-radius:8px;font-size:11px;line-height:1.6;display:none}
+    .setup-msg.show{display:block}
+    .setup-msg.error{color:#fecaca;background:rgba(248,113,113,.08);border:1px solid rgba(248,113,113,.18)}
+    .setup-msg.info{color:#bfdbfe;background:rgba(59,130,246,.08);border:1px solid rgba(59,130,246,.18)}
+    .field-label{display:block;font-size:11px;font-weight:700;color:#dbe5f1;margin-bottom:6px}
+    .field-help{margin-top:6px;font-size:11px;color:var(--muted2);line-height:1.6}
+    .text-input{
+      width:100%;padding:10px 12px;border-radius:9px;border:1px solid var(--border);background:#0b1220;color:var(--text);
+      font-size:12px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    }
+    .text-input:focus{outline:2px solid rgba(59,130,246,.35);outline-offset:1px;border-color:rgba(59,130,246,.5)}
+    .field-row{display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap}
+    @media (max-width:860px){.setup-grid{grid-template-columns:1fr}}
+
     /* Tool frame */
     .tool-view{position:absolute;inset:0;display:none}
     .tool-view.visible{display:block}
@@ -143,6 +185,46 @@
           <div class="hero-meta">
             <span><span class="dot" aria-hidden="true"></span>Local-only · runs on this machine</span>
             <span id="tool-count">0 tools available</span>
+          </div>
+        </div>
+
+        <div class="setup-card" aria-label="ADB setup">
+          <div class="setup-head">
+            <div>
+              <h3>ADB setup (shared)</h3>
+              <p>Portable ADB is used by all tools. Install it once here, or point the toolbox at an existing ADB executable.</p>
+            </div>
+            <div class="setup-actions">
+              <button id="adb-refresh-btn" class="btn ghost" type="button">Refresh status</button>
+              <button id="adb-install-btn" class="btn primary" type="button">Install Portable ADB</button>
+            </div>
+          </div>
+          <div class="setup-grid">
+            <div class="setup-box">
+              <div class="status-row">
+                <span id="adb-status-dot" class="status-dot" aria-hidden="true"></span>
+                <div style="min-width:0">
+                  <div id="adb-status-title" class="status-title">Checking ADB…</div>
+                  <div id="adb-status-sub" class="status-sub">Looking for a usable ADB executable.</div>
+                </div>
+              </div>
+              <div class="kv">
+                <div class="k">Source</div><div id="adb-source" class="v">—</div>
+                <div class="k">Version</div><div id="adb-version" class="v">—</div>
+                <div class="k">Resolved path</div><div id="adb-path" class="v mono" title="">—</div>
+                <div class="k">Portable path</div><div id="adb-portable-path" class="v mono" title="">./tools/platform-tools/</div>
+              </div>
+              <div id="adb-msg" class="setup-msg"></div>
+            </div>
+            <div class="setup-box">
+              <label class="field-label" for="adb-custom-path">Custom ADB path override</label>
+              <input id="adb-custom-path" class="text-input" type="text" placeholder="/path/to/adb" autocomplete="off" spellcheck="false">
+              <div class="field-row">
+                <button id="adb-save-btn" class="btn" type="button">Save override</button>
+                <button id="adb-clear-btn" class="btn ghost" type="button">Clear</button>
+              </div>
+              <div id="adb-custom-help" class="field-help">Order: portable ADB → custom override → system PATH.</div>
+            </div>
           </div>
         </div>
 
@@ -320,6 +402,119 @@
       brandHome.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showHub(true); } });
       window.addEventListener('hashchange', handleRoute);
 
+      // ---- ADB setup (shared) ----
+      const adbDot = document.getElementById('adb-status-dot');
+      const adbTitle = document.getElementById('adb-status-title');
+      const adbSub = document.getElementById('adb-status-sub');
+      const adbSource = document.getElementById('adb-source');
+      const adbVersion = document.getElementById('adb-version');
+      const adbPathEl = document.getElementById('adb-path');
+      const adbPortablePathEl = document.getElementById('adb-portable-path');
+      const adbMsg = document.getElementById('adb-msg');
+      const adbInstallBtn = document.getElementById('adb-install-btn');
+      const adbRefreshBtn = document.getElementById('adb-refresh-btn');
+      const adbSaveBtn = document.getElementById('adb-save-btn');
+      const adbClearBtn = document.getElementById('adb-clear-btn');
+      const adbCustomPath = document.getElementById('adb-custom-path');
+
+      function showAdbMsg(text, kind) {
+        adbMsg.textContent = text || '';
+        adbMsg.className = 'setup-msg' + (text ? (' show ' + (kind || 'info')) : '');
+      }
+
+      function renderAdb(status) {
+        const ready = !!(status && status.ready);
+        const source = status && status.source ? status.source : '';
+        adbDot.className = 'status-dot ' + (ready ? (source === 'portable' ? 'ok' : 'warn') : 'bad');
+        adbTitle.textContent = (status && status.label) ? status.label : (ready ? 'ADB ready' : 'ADB not ready');
+        let sub = 'Portable ADB is shared by all tools.';
+        if (!ready) sub = 'Install portable ADB or set a custom ADB path to get started.';
+        else if (source && source !== 'portable') sub = 'Using a non-portable ADB. You can install portable ADB for a self-contained setup.';
+        adbSub.textContent = sub;
+
+        adbSource.textContent = source ? (source + ' executable') : 'Not found';
+        adbVersion.textContent = (status && status.version) ? status.version : ((status && status.error) ? 'Version check failed' : '—');
+        const p = (status && status.path) ? status.path : 'No ADB executable resolved';
+        adbPathEl.textContent = p;
+        adbPathEl.title = p;
+        const pp = (status && status.portable_path) ? status.portable_path : './tools/platform-tools/';
+        adbPortablePathEl.textContent = pp;
+        adbPortablePathEl.title = pp;
+
+        adbInstallBtn.textContent = (status && status.portable_ready) ? 'Repair Portable ADB' : 'Install Portable ADB';
+        if (adbCustomPath !== document.activeElement) {
+          adbCustomPath.value = (status && status.custom_path) ? status.custom_path : '';
+        }
+        if (status && status.env_adb_path && !status.custom_path) {
+          document.getElementById('adb-custom-help').textContent = 'Using ADB_PATH from environment: ' + status.env_adb_path;
+        } else {
+          document.getElementById('adb-custom-help').textContent = 'Order: portable ADB → custom override → system PATH.';
+        }
+
+        if (status && status.error) showAdbMsg(status.error, 'error');
+        else if (ready) showAdbMsg('ADB is ready. You can open a tool.', 'info');
+        else showAdbMsg('', 'info');
+      }
+
+      async function refreshAdb() {
+        adbRefreshBtn.disabled = true;
+        try {
+          const res = await fetch('/api/adb/status', { cache: 'no-store' });
+          const data = await res.json();
+          renderAdb(data);
+          return data;
+        } catch (e) {
+          renderAdb({ ready: false, label: 'ADB status unavailable', error: String(e) });
+          return null;
+        } finally {
+          adbRefreshBtn.disabled = false;
+        }
+      }
+
+      async function installAdb() {
+        adbInstallBtn.disabled = true;
+        const original = adbInstallBtn.textContent;
+        adbInstallBtn.textContent = 'Installing…';
+        showAdbMsg('Downloading and verifying portable platform-tools…', 'info');
+        try {
+          const res = await fetch('/api/adb/install', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ force: true }) });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.detail || data.error || ('HTTP ' + res.status));
+          renderAdb(data.status || data);
+          showAdbMsg('Portable ADB is ready.', 'info');
+        } catch (e) {
+          showAdbMsg('Install failed: ' + (e && e.message ? e.message : String(e)), 'error');
+        } finally {
+          adbInstallBtn.disabled = false;
+          adbInstallBtn.textContent = original;
+          refreshAdb();
+        }
+      }
+
+      async function saveAdbPath(customPath) {
+        adbSaveBtn.disabled = true;
+        adbClearBtn.disabled = true;
+        try {
+          const res = await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ custom_adb_path: customPath || '' }) });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.detail || data.error || ('HTTP ' + res.status));
+          if (data.adb) renderAdb(data.adb);
+          showAdbMsg(customPath ? 'Custom ADB path saved.' : 'Custom ADB path cleared.', 'info');
+          await refreshAdb();
+        } catch (e) {
+          showAdbMsg('Could not save setting: ' + (e && e.message ? e.message : String(e)), 'error');
+        } finally {
+          adbSaveBtn.disabled = false;
+          adbClearBtn.disabled = false;
+        }
+      }
+
+      adbRefreshBtn.addEventListener('click', refreshAdb);
+      adbInstallBtn.addEventListener('click', installAdb);
+      adbSaveBtn.addEventListener('click', () => saveAdbPath(adbCustomPath.value.trim()));
+      adbClearBtn.addEventListener('click', () => { adbCustomPath.value = ''; saveAdbPath(''); });
+      adbCustomPath.addEventListener('keydown', (e) => { if (e.key === 'Enter') saveAdbPath(adbCustomPath.value.trim()); });
+
       async function init() {
         try {
           const res = await fetch('/static/tools.json', { cache: 'no-store' });
@@ -334,6 +529,7 @@
         renderSwitcher();
         renderHub();
         handleRoute();
+        refreshAdb();
       }
 
       init();

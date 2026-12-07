@@ -9,8 +9,10 @@ Runs locally on `http://127.0.0.1:8080`. Open the hub, pick a tool, and switch b
 
 ## Features
 
+### Shared (Hub)
+- Portable ADB install/repair + custom ADB path override (shared across tools, configured from the hub)
+
 ### Speedtest Lab
-- Portable ADB (downloads official Google platform-tools into `./tools/platform-tools/`)
 - Official Ookla Speedtest CLI provisioning per device (Android-patched copy, pushed over ADB)
 - Single-device or multi-device batch runs (1–10,000 iterations or continuous), with delay/countdown
 - Auto/selected server, nearby-server lookup, live SSE telemetry, Chart.js trends
@@ -54,10 +56,11 @@ Open http://127.0.0.1:8080 (or use `--open` to launch a browser). Add `--host 0.
 
 ## Usage
 
-- Open `http://127.0.0.1:8080` to see the **hub**, then pick a tool (Wi-Fi Manager is listed first).
-- Use the **top-right tool selector** to switch tools without going back to the hub (or click **Hub** to return).
+- Open `http://127.0.0.1:8080` to see the **hub**.
+- From the hub, **install/configure portable ADB** (shared by all tools) or set a custom ADB path override.
+- Pick a tool (Wi-Fi Manager is listed first). Use the **top-right tool selector** to switch tools without going back to the hub (or click **Hub** to return).
 - **Wi-Fi Manager:** refresh devices (or pair/connect wirelessly) → scan Wi-Fi nodes → select a BSSID → connect.
-- **Speedtest Lab:** install portable ADB → refresh devices → provision the phone binary → pick a server/mode → start a batch.
+- **Speedtest Lab:** refresh devices → provision the phone binary → pick a server/mode → start a batch.
 
 ## Notes
 

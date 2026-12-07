@@ -42,9 +42,9 @@
         <div id="adb-pill" class="pill pill-muted" title="Resolved ADB executable">
           <span class="status-dot"></span><span id="adb-pill-text">Checking ADB</span>
         </div>
-        <button id="btn-install-adb" class="btn btn-secondary" type="button">
-          <span class="btn-icon" aria-hidden="true">↓</span> Install/Update Portable ADB
-        </button>
+        <a id="btn-install-adb" class="btn btn-secondary" href="/#hub" target="_top" title="Install/configure portable ADB from the hub">
+          <span class="btn-icon" aria-hidden="true">⚙</span> ADB Setup (Hub)
+        </a>
       </div>
     </div>
   </header>
@@ -55,7 +55,7 @@
       <span class="warning-icon">!</span>
       <div>
         <strong>No portable ADB installed.</strong>
-        <span id="setup-warning-text">Click “Install/Update Portable ADB” to download Google’s official platform-tools into this project folder.</span>
+        <span id="setup-warning-text">ADB is not ready. Open the Hub to install portable ADB or configure a custom ADB path.</span>
       </div>
     </div>
 
@@ -113,18 +113,12 @@
 
           <div id="adb-error" class="mt-2 hidden rounded-lg border border-rose-500/20 bg-rose-500/10 p-2 text-[11px] leading-relaxed text-rose-300"></div>
 
-          <details class="mt-3 group">
-            <summary class="cursor-pointer select-none text-[11px] font-medium text-slate-400 transition hover:text-slate-200">
-              Custom ADB path override
-            </summary>
-            <div class="mt-2 space-y-2">
-              <input id="custom-adb" class="field field-sm mono" type="text" placeholder="/path/to/adb" autocomplete="off">
-              <div class="flex items-center gap-2">
-                <button id="btn-save-adb" class="btn btn-ghost btn-sm" type="button">Save override</button>
-                <span id="custom-adb-note" class="text-[10px] text-slate-500">Order: portable → override → system PATH</span>
-              </div>
-            </div>
-          </details>
+          <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-white/[0.06] pt-3">
+            <a href="/#hub" target="_top" class="btn btn-ghost btn-sm">Manage ADB in Hub</a>
+            <span id="custom-adb-note" class="text-[10px] text-slate-500">Portable ADB install/config is managed from the main hub.</span>
+          </div>
+          <input id="custom-adb" type="hidden" value="">
+          <button id="btn-save-adb" type="button" class="hidden" aria-hidden="true" tabindex="-1"></button>
         </div>
 
         <div class="subcard p-4">
@@ -673,23 +667,26 @@
     if (!adb.ready) {
       warning.classList.remove("hidden");
       $("setup-warning-text").textContent = adb.source === "portable"
-        ? "The portable adb executable failed its version check. Use Install/Update Portable ADB to repair it."
-        : "Click “Install/Update Portable ADB” to download Google’s official platform-tools into this project folder.";
+        ? "The portable adb executable failed its version check. Open the Hub to repair portable ADB."
+        : "ADB is not ready. Open the Hub to install portable ADB or configure a custom ADB path.";
     } else {
       warning.classList.add("hidden");
     }
 
-    if ($("custom-adb") !== document.activeElement) {
-      $("custom-adb").value = adb.custom_path || "";
+    const custom = $("custom-adb");
+    if (custom && custom !== document.activeElement) {
+      custom.value = adb.custom_path || "";
     }
-    $("custom-adb-note").textContent = adb.env_adb_path && !adb.custom_path
-      ? `Using ADB_PATH from environment: ${adb.env_adb_path}`
-      : "Order: portable → override → system PATH";
+    const note = $("custom-adb-note");
+    if (note) {
+      if (adb.env_adb_path && !adb.custom_path) {
+        note.textContent = `Using ADB_PATH from environment: ${adb.env_adb_path}`;
+      } else {
+        note.textContent = "Portable ADB install/config is managed from the main hub.";
+      }
+    }
 
-    const installBtn = $("btn-install-adb");
-    installBtn.innerHTML = adb.portable_ready
-      ? '<span class="btn-icon" aria-hidden="true">↻</span> Repair Portable ADB'
-      : '<span class="btn-icon" aria-hidden="true">↓</span> Install Portable ADB';
+    // Header ADB control is a link to the hub (managed centrally).
   }
 
   function renderDevices() {
@@ -833,62 +830,12 @@
   }
 
   async function installAdb() {
-    const button = $("btn-install-adb");
-    setButtonBusy(button, true, "Downloading ADB…");
-    addLocalLog("Downloading Google platform-tools…", "info");
-    try {
-      const payload = await api("/api/adb/install", { method: "POST", body: { force: true } });
-      renderAdb(payload.status);
-      payload.steps.forEach((step) => addLocalLog(step, "info"));
-      showToast("Portable ADB is ready", "success");
-      await loadDevices({ quiet: true });
-    } catch (error) {
-      showToast(`ADB install failed: ${error.message}`, "error", 9000);
-      addLocalLog(`ADB install failed: ${error.message}`, "error");
-    } finally {
-      setButtonBusy(button, false);
-      renderAdb(state.adb);
-    }
-  }
-
-  async function provisionBinary() {
-    const serials = selectedSerials();
-    if (!serials.length) {
-      showToast("Select a device first", "warn");
+    // ADB install/config is handled on the main hub. Keep this as a fallback.
+    if (window.top && window.top !== window) {
+      window.top.location.hash = '#hub';
       return;
     }
-    const button = $("btn-provision");
-    setButtonBusy(button, true, "Provisioning…");
-    addLocalLog(`Provisioning ${serials.length} phone(s)…`, "info");
-    try {
-      const payload = await api("/api/device/provision", {
-        method: "POST",
-        body: { serials, force: false },
-      });
-      for (const result of payload.results) {
-        if (result.ok) {
-          const detail = result.provisioned ? "provisioned and verified" : "already ready";
-          showToast(`${result.model || result.serial}: binary ${detail}`, "success", 6500);
-          (result.steps || []).forEach((step) => addLocalLog(`${result.model || result.serial}: ${step}`, "info"));
-        } else {
-          showToast(`${result.model || result.serial}: ${result.error}`, "error", 9000);
-          addLocalLog(`${result.model || result.serial}: ${result.error}`, "error");
-        }
-      }
-      await updateBinaryStatus();
-    } catch (error) {
-      showToast(`Provisioning failed: ${error.message}`, "error", 9000);
-    } finally {
-      setButtonBusy(button, false);
-    }
-  }
-
-  function applyMode(mode) {
-    state.mode = mode;
-    if (mode === "multi" && !state.selectedSet.size && state.selectedSerial) {
-      state.selectedSet.add(state.selectedSerial);
-    }
-    renderDevices();
+    window.location.href = '/#hub';
   }
 
   async function saveCustomAdb() {
@@ -1836,7 +1783,8 @@
   }
 
   function bindEvents() {
-    $("btn-install-adb").addEventListener("click", installAdb);
+    const installBtn = $("btn-install-adb");
+    if (installBtn && installBtn.tagName === "BUTTON") installBtn.addEventListener("click", installAdb);
     $("btn-refresh-devices").addEventListener("click", () => loadDevices());
     $("btn-provision").addEventListener("click", provisionBinary);
     $("btn-save-adb").addEventListener("click", saveCustomAdb);
