@@ -815,6 +815,37 @@
     `).join("");
   }
 
+  async function provisionBinary() {
+    const serials = selectedSerials();
+    if (!serials.length) {
+      showToast("Select a phone first", "warn");
+      return;
+    }
+    const button = $("btn-provision");
+    setButtonBusy(button, true, "Provisioning…");
+    try {
+      const payload = await api("/api/device/provision", {
+        method: "POST",
+        body: { serials, force: true },
+      });
+      for (const item of payload.results || []) {
+        const name = item.model || item.serial;
+        if (item.ok) {
+          (item.steps || []).forEach((step) => addLocalLog(`${name}: ${step}`, "info"));
+          showToast(`${name}: binary provisioned`, "success");
+        } else {
+          addLocalLog(`${name}: provisioning failed: ${item.error}`, "error");
+          showToast(`${name}: ${item.error}`, "error", 9000);
+        }
+      }
+    } catch (error) {
+      showToast(`Provisioning failed: ${error.message}`, "error", 9000);
+    } finally {
+      setButtonBusy(button, false);
+      updateBinaryStatus();
+    }
+  }
+
   async function fetchServers() {
     const serial = selectedSerials()[0];
     if (!serial) {

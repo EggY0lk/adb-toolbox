@@ -802,7 +802,13 @@ def _device_android_support(serial: str) -> bool:
 
 
 def _write_device_file(serial: str, path: str, content: str) -> None:
-    proc = adb_shell(serial, f"printf '%s' '{content}' > {path}", timeout=15)
+    # Push a real file instead of echoing through the shell: embedded newlines
+    # in `adb shell` arguments get mangled on some hosts (notably Windows),
+    # which corrupts resolv.conf and breaks every DNS lookup on the phone.
+    with tempfile.TemporaryDirectory() as tmp:
+        local = Path(tmp) / "payload"
+        local.write_bytes(content.encode("utf-8"))
+        proc = run_adb(["push", str(local), path], serial=serial, timeout=30)
     if proc.returncode != 0:
         raise RuntimeError(_trim(proc.stderr or proc.stdout or f"Could not write {path}"))
 
@@ -2054,6 +2060,29 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title=APP_NAME, version=APP_VERSION, lifespan=lifespan)
 
 
+class NoCacheStatic:
+    """Pure ASGI middleware (BaseHTTPMiddleware breaks SSE streams)."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["path"].startswith("/api/"):
+            return await self.inner(scope, receive, send)
+
+        async def send_wrapper(message):
+            if message["type"] == "http.response.start":
+                headers = [h for h in message.get("headers", []) if h[0].lower() != b"cache-control"]
+                headers.append((b"cache-control", b"no-store"))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        return await self.inner(scope, receive, send_wrapper)
+
+
+app.add_middleware(NoCacheStatic)
+
+
 @app.get("/api/health")
 async def api_health() -> dict[str, Any]:
     return {
@@ -2302,7 +2331,7 @@ def _sse(event: dict[str, Any]) -> str:
 
 @app.get("/api/events")
 async def api_events(request: Request) -> StreamingResponse:
-    queue = STATE.subscribe()
+    queue = await BUS.subscribe()
 
     async def generator() -> Any:
         try:
@@ -2310,12 +2339,10 @@ async def api_events(request: Request) -> StreamingResponse:
                 "type": "snapshot",
                 "time": utc_now(),
                 "batch": STATE.snapshot(),
-                "log": list(LOG_BUFFER),
+                "logs": list(LOG_BUFFER),
             }
             yield f"data: {json.dumps(snapshot, ensure_ascii=False)}\n\n"
             while True:
-                if await request.is_disconnected():
-                    break
                 try:
                     message = await asyncio.wait_for(queue.get(), timeout=15.0)
                     yield f"data: {json.dumps(message, ensure_ascii=False)}\n\n"
@@ -2324,7 +2351,7 @@ async def api_events(request: Request) -> StreamingResponse:
         except asyncio.CancelledError:
             return
         finally:
-            STATE.unsubscribe(queue)
+            await BUS.unsubscribe(queue)
 
     return StreamingResponse(
         generator(),
