@@ -54,8 +54,9 @@
     <div id="setup-warning" class="warning-banner hidden">
       <span class="warning-icon">!</span>
       <div>
-        <strong>No portable ADB installed.</strong>
-        <span id="setup-warning-text">ADB is not ready. Open the Hub to install portable ADB or configure a custom ADB path.</span>
+        <strong>ADB not ready.</strong>
+        <span id="setup-warning-text">Open the Hub to install portable ADB or configure a custom ADB path.</span>
+        <a href="/#hub" target="_top" style="margin-left:8px;color:#93c5fd;text-decoration:underline">Open Hub</a>
       </div>
     </div>
 
@@ -63,10 +64,11 @@
     <!-- Connection                                                       -->
     <!-- ---------------------------------------------------------------- -->
     <section id="setup" class="card p-4 sm:p-5">
-      <div class="flex flex-wrap items-start justify-between gap-3">
+            <div class="flex flex-wrap items-start justify-between gap-3">
         <div>
           <div class="eyebrow">01 · Connection</div>
-          <h2 class="section-title">Portable ADB &amp; devices</h2>
+          <h2 class="section-title">Devices</h2>
+          <p class="mt-1 text-[12px] text-slate-400">Select a device and provision the phone binary before running tests. ADB setup is managed from the hub.</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <button id="btn-refresh-devices" class="btn btn-ghost" type="button">
@@ -78,49 +80,7 @@
         </div>
       </div>
 
-      <div class="mt-4 grid gap-4 xl:grid-cols-[minmax(320px,0.85fr)_minmax(0,1.75fr)]">
-        <div class="subcard p-4">
-          <div class="flex items-start justify-between gap-2">
-            <div>
-              <div class="flex items-center gap-2">
-                <span id="adb-dot" class="status-dot status-dot-lg"></span>
-                <span id="adb-label" class="text-sm font-semibold text-white">Checking ADB…</span>
-              </div>
-              <p id="adb-source" class="mt-1 text-[11px] uppercase tracking-[0.16em] text-slate-500">Resolving executable</p>
-            </div>
-            <span id="adb-portable-chip" class="pill pill-muted">ADB</span>
-          </div>
-
-          <div class="mt-3 rounded-lg border border-white/[0.06] bg-black/30 p-2.5">
-            <div class="data-label">Resolved path</div>
-            <div id="adb-path" class="mono mt-1 break-all text-[11px] leading-relaxed text-slate-400">—</div>
-          </div>
-
-          <div class="mt-2 grid grid-cols-2 gap-2 text-[11px]">
-            <div class="mini-stat">
-              <span class="data-label">Version</span>
-              <span id="adb-version" class="mt-0.5 block truncate text-slate-300">—</span>
-            </div>
-            <div class="mini-stat">
-              <span class="data-label">Host</span>
-              <span id="adb-host" class="mt-0.5 block text-slate-300">—</span>
-            </div>
-            <div class="mini-stat col-span-2">
-              <span class="data-label">Portable location</span>
-              <span id="adb-portable-path" class="mono mt-0.5 block break-all text-slate-400">./tools/platform-tools/</span>
-            </div>
-          </div>
-
-          <div id="adb-error" class="mt-2 hidden rounded-lg border border-rose-500/20 bg-rose-500/10 p-2 text-[11px] leading-relaxed text-rose-300"></div>
-
-          <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-white/[0.06] pt-3">
-            <a href="/#hub" target="_top" class="btn btn-ghost btn-sm">Manage ADB in Hub</a>
-            <span id="custom-adb-note" class="text-[10px] text-slate-500">Portable ADB install/config is managed from the main hub.</span>
-          </div>
-          <input id="custom-adb" type="hidden" value="">
-          <button id="btn-save-adb" type="button" class="hidden" aria-hidden="true" tabindex="-1"></button>
-        </div>
-
+      <div class="mt-4">
         <div class="subcard p-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -641,52 +601,23 @@
     if (!adb) return;
     state.adb = adb;
     const pill = $("adb-pill");
-    const kind = adb.source === "portable" && adb.ready ? "pill-ok"
-      : adb.ready ? "pill-warn" : "pill-bad";
-    pill.className = `pill ${kind}`;
-    $("adb-pill-text").textContent = adb.label;
-    $("adb-label").textContent = adb.label;
-    $("adb-dot").className = `status-dot status-dot-lg ${adb.ready ? (adb.source === "portable" ? "dot-ok" : "dot-warn") : "dot-bad"}`;
-    $("adb-source").textContent = adb.source ? `${adb.source} executable` : "No executable";
-    $("adb-path").textContent = adb.path || "No ADB executable resolved";
-    $("adb-version").textContent = adb.version || (adb.error ? "Version check failed" : "—");
-    $("adb-host").textContent = adb.host_os && adb.host_arch ? `${adb.host_os} / ${adb.host_arch}` : "—";
-    $("adb-portable-path").textContent = adb.portable_path || "./tools/platform-tools/";
-    $("adb-portable-chip").className = `pill ${adb.ready ? (adb.source === "portable" ? "pill-ok" : "pill-warn") : "pill-muted"}`;
-    $("adb-portable-chip").textContent = adb.source ? `${adb.source} ADB` : "ADB";
-
-    const error = $("adb-error");
-    if (adb.error) {
-      error.textContent = adb.error;
-      error.classList.remove("hidden");
-    } else {
-      error.classList.add("hidden");
+    if (pill) {
+      const kind = adb.source === "portable" && adb.ready ? "pill-ok"
+        : adb.ready ? "pill-warn" : "pill-bad";
+      pill.className = `pill ${kind}`;
+      const txt = $("adb-pill-text");
+      if (txt) txt.textContent = adb.label;
     }
-
     const warning = $("setup-warning");
-    if (!adb.ready) {
-      warning.classList.remove("hidden");
-      $("setup-warning-text").textContent = adb.source === "portable"
-        ? "The portable adb executable failed its version check. Open the Hub to repair portable ADB."
-        : "ADB is not ready. Open the Hub to install portable ADB or configure a custom ADB path.";
-    } else {
-      warning.classList.add("hidden");
-    }
-
-    const custom = $("custom-adb");
-    if (custom && custom !== document.activeElement) {
-      custom.value = adb.custom_path || "";
-    }
-    const note = $("custom-adb-note");
-    if (note) {
-      if (adb.env_adb_path && !adb.custom_path) {
-        note.textContent = `Using ADB_PATH from environment: ${adb.env_adb_path}`;
+    if (warning) {
+      if (!adb.ready) {
+        warning.classList.remove("hidden");
+        const wt = $("setup-warning-text");
+        if (wt) wt.textContent = "ADB is not ready. Open the Hub to install portable ADB or configure a custom ADB path.";
       } else {
-        note.textContent = "Portable ADB install/config is managed from the main hub.";
+        warning.classList.add("hidden");
       }
     }
-
-    // Header ADB control is a link to the hub (managed centrally).
   }
 
   function renderDevices() {
@@ -829,29 +760,6 @@
     }
   }
 
-  async function installAdb() {
-    // ADB install/config is handled on the main hub. Keep this as a fallback.
-    if (window.top && window.top !== window) {
-      window.top.location.hash = '#hub';
-      return;
-    }
-    window.location.href = '/#hub';
-  }
-
-  async function saveCustomAdb() {
-    const value = $("custom-adb").value.trim();
-    setButtonBusy($("btn-save-adb"), true, "Saving…");
-    try {
-      const payload = await api("/api/settings", { method: "POST", body: { adb_path: value } });
-      renderAdb(payload.adb);
-      showToast(value ? "Custom ADB path saved" : "Custom ADB override cleared", "success");
-      await loadDevices({ quiet: true });
-    } catch (error) {
-      showToast(`Could not save ADB path: ${error.message}`, "error");
-    } finally {
-      setButtonBusy($("btn-save-adb"), false);
-    }
-  }
 
   // -------------------------------------------------------------------------
   // Server selection
@@ -1783,12 +1691,8 @@
   }
 
   function bindEvents() {
-    const installBtn = $("btn-install-adb");
-    if (installBtn && installBtn.tagName === "BUTTON") installBtn.addEventListener("click", installAdb);
     $("btn-refresh-devices").addEventListener("click", () => loadDevices());
     $("btn-provision").addEventListener("click", provisionBinary);
-    $("btn-save-adb").addEventListener("click", saveCustomAdb);
-    $("custom-adb").addEventListener("keydown", (event) => { if (event.key === "Enter") saveCustomAdb(); });
 
     document.querySelectorAll("[data-mode]").forEach((button) => {
       button.addEventListener("click", () => applyMode(button.dataset.mode));
