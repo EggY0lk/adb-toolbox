@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>ADB Wi-Fi Manager</title>
+<base href="/">
+<style>html,body{margin:0;background:#0d1117}</style>
+<style>
+  :root {
+    --bg: #0d1117;
+    --panel: #161b22;
+    --border: #30363d;
+    --text: #c9d1d9;
+    --muted: #8b949e;
+    --accent: #238636;
+    --accent2: #1f6feb;
+    --danger: #da3633;
+    --input-bg: #0d1117;
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --mono: "Consolas", "Menlo", "Monaco", monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: var(--font);
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    padding: 16px;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .container { max-width: 760px; margin: 0 auto; }
+  h1 { font-size: 1.3rem; margin: 0 0 4px; }
+  .subtitle { color: var(--muted); font-size: 0.85rem; margin-bottom: 16px; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px;
+    margin-bottom: 14px;
+  }
+  .card h2 { font-size: 1.05rem; margin: 0 0 10px; color: #fff; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; }
+  .field { flex: 1 1 100%; margin-bottom: 10px; }
+  .field label { display: block; font-size: 0.8rem; color: var(--muted); margin-bottom: 4px; }
+  input, select {
+    width: 100%;
+    padding: 12px;
+    font-size: 1rem;
+    background: var(--input-bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    outline: none;
+  }
+  input:focus, select:focus { border-color: var(--accent2); }
+  button {
+    padding: 12px 16px;
+    font-size: 1rem;
+    border: none;
+    border-radius: 8px;
+    cursor: pointer;
+    color: #fff;
+    background: var(--accent);
+    min-height: 44px;
+  }
+  button.secondary { background: var(--accent2); }
+  button.danger { background: var(--danger); }
+  button.ghost { background: transparent; border: 1px solid var(--border); color: var(--text); }
+  button:disabled { opacity: 0.5; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .actions button { flex: 1 1 auto; }
+  .password-wrap { position: relative; }
+  .password-wrap input { padding-right: 60px; }
+  .toggle-btn {
+    position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+    background: transparent; border: 1px solid var(--border); color: var(--muted);
+    padding: 4px 8px; font-size: 0.8rem; min-height: auto;
+  }
+  .profiles { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .profiles select { flex: 1 1 auto; }
+  .console {
+    background: #000;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px;
+    height: 280px;
+    overflow-y: auto;
+    font-family: var(--mono);
+    font-size: 0.82rem;
+    line-height: 1.4;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .log-line { margin-bottom: 2px; }
+  .log-cmd { color: #79c0ff; }
+  .log-out { color: #c9d1d9; }
+  .log-err { color: #f85149; }
+  .log-info { color: var(--muted); }
+  .console-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+  .clear-btn { font-size: 0.8rem; padding: 6px 10px; }
+  details.helper { background: var(--input-bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 10px; }
+  details.helper summary { cursor: pointer; color: #fff; font-weight: 600; }
+  details.helper[open] summary { margin-bottom: 10px; }
+  @media (min-width: 600px) {
+    .field.half { flex: 1 1 48%; }
+  }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>ADB Wi-Fi Manager</h1>
+  <div class="subtitle">Laptop control panel for an Android phone over USB / Wi-Fi ADB</div>
+
+  <!-- Device selection -->
+  <div class="card">
+    <h2>Connected Devices</h2>
+    <div class="row">
+      <div class="field" style="flex:1 1 auto;">
+        <label>Device</label>
+        <select id="deviceSelect"><option value="">— Refresh to list devices —</option></select>
+      </div>
+      <div style="align-self:flex-end;margin-bottom:10px;">
+        <button class="ghost" id="refreshDevicesBtn" style="padding:10px 14px;">Refresh Devices</button>
+      </div>
+    </div>
+    <div class="actions">
+      <button class="danger" id="disconnectBtn">Disconnect All</button>
+    </div>
+  </div>
+
+  <!-- Wireless Debugging helper -->
+  <details class="helper" open>
+    <summary>Wireless Debugging (pair & connect, no USB)</summary>
+    <div class="row">
+      <div class="field" style="flex:2 1 200px;">
+        <label>Pairing IP:Port</label>
+        <input type="text" id="pairAddr" placeholder="192.168.0.100:37000" />
+      </div>
+      <div class="field" style="flex:1 1 120px;">
+        <label>6-Digit Pairing Code</label>
+        <input type="text" inputmode="numeric" id="pairCode2" placeholder="123456" maxlength="6" />
+      </div>
+      <div style="align-self:flex-end;margin-bottom:10px;">
+        <button id="pairWirelessBtn">Pair Device</button>
+      </div>
+    </div>
+    <div class="row">
+      <div class="field" style="flex:2 1 200px;">
+        <label>Connect IP:Port</label>
+        <input type="text" id="connAddr" placeholder="192.168.0.100:41000" />
+      </div>
+      <div style="align-self:flex-end;margin-bottom:10px;">
+        <button id="connectWirelessBtn">Connect Wireless</button>
+      </div>
+    </div>
+    <p style="color:var(--muted);font-size:0.8rem;margin:0;">On phone: Developer options → Wireless debugging → Pair device with pairing code. Use the IP:Port and code shown there.</p>
+  </details>
+
+  <!-- Wi-Fi BSSID -->
+  <div class="card">
+    <h2>Force Wi-Fi BSSID Connection</h2>
+    <div class="profiles">
+      <select id="profileSelect"><option value="">— Saved profiles —</option></select>
+      <button class="ghost" id="loadProfileBtn" style="padding:8px 12px;">Load</button>
+      <button class="ghost" id="deleteProfileBtn" style="padding:8px 12px;">Delete</button>
+    </div>
+
+    <div class="actions" style="margin-bottom:10px;">
+      <button class="secondary" id="scanBtn">Scan Wi-Fi Nodes</button>
+    </div>
+    <div id="scanSelectWrap" style="display:none;margin-bottom:10px;">
+      <div class="row" style="margin-bottom:6px;">
+        <div class="field" style="flex:1 1 auto;">
+          <label>Scanned Wi-Fi Nodes</label>
+          <select id="scanSelect">
+            <option value="">— Select a scanned node —</option>
+          </select>
+        </div>
+        <div class="field" style="flex:0 0 160px;">
+          <label>Sort by</label>
+          <select id="scanSort">
+            <option value="rssi">Strongest signal</option>
+            <option value="ssid">SSID name</option>
+            <option value="freq">Band / frequency</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="field">
+      <label>SSID</label>
+      <input type="text" id="ssid" placeholder="MyWiFiNetwork" />
+    </div>
+    <div class="field">
+      <label>Target BSSID / MAC Address</label>
+      <input type="text" id="bssid" placeholder="aa:bb:cc:dd:ee:ff" />
+    </div>
+    <div class="row">
+      <div class="field half">
+        <label>Security Type</label>
+        <select id="security">
+          <option value="wpa2">wpa2</option>
+          <option value="wpa3">wpa3</option>
+          <option value="open">open</option>
+        </select>
+      </div>
+      <div class="field half">
+        <label>Wi-Fi Password</label>
+        <div class="password-wrap">
+          <input type="password" id="password" placeholder="password" />
+          <button type="button" class="toggle-btn" id="togglePw">Show</button>
+        </div>
+      </div>
+    </div>
+    <div class="actions" style="margin-bottom:8px;">
+      <button class="ghost" id="wifiDisconnectBtn">Disconnect Wi-Fi</button>
+    </div>
+    <div class="actions">
+      <button id="wifiConnectBtn">Connect to BSSID</button>
+      <button class="secondary" id="wifiStatusBtn">Check Wi-Fi Status</button>
+      <button class="ghost" id="saveProfileBtn">Save Profile</button>
+    </div>
+  </div>
+
+  <!-- Console -->
+  <div class="card">
+    <div class="console-header">
+      <h2 style="margin:0;">Live Terminal Output</h2>
+      <button class="ghost clear-btn" id="clearConsoleBtn">Clear</button>
+    </div>
+    <div class="console" id="console"></div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const consoleEl = $('console');
+
+function log(cls, text) {
+  const div = document.createElement('div');
+  div.className = 'log-line ' + cls;
+  div.textContent = text;
+  consoleEl.appendChild(div);
+  consoleEl.scrollTop = consoleEl.scrollHeight;
+}
+function logCmd(cmd) { log('log-cmd', '$ ' + cmd); }
+function logOut(t) { if (t) t.split('\n').forEach(l => log('log-out', l)); }
+function logErr(t) { if (t) t.split('\n').forEach(l => log('log-err', l)); }
+function logInfo(t) { log('log-info', t); }
+
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok && data && !data.error && data.detail) data.error = data.detail;
+  return { ok: res.ok, status: res.status, data };
+}
+
+function selectedDevice() {
+  return $('deviceSelect').value;
+}
+
+async function refreshDevices() {
+  logInfo('--- adb devices -l ---');
+  const { data } = await api('/api/devices');
+  logCmd(data.command || 'adb devices -l');
+  logOut(data.stdout);
+  logErr(data.stderr);
+  const sel = $('deviceSelect');
+  const cur = sel.value;
+  sel.innerHTML = '';
+  if (!data.devices || data.devices.length === 0) {
+    sel.innerHTML = '<option value="">— No devices found —</option>';
+    return;
+  }
+  data.devices.forEach(d => {
+    const o = document.createElement('option');
+    o.value = d.id;
+    o.textContent = `${d.id}  [${d.state}]${d.info ? '  ' + d.info : ''}`;
+    sel.appendChild(o);
+  });
+  if (cur && [...sel.options].some(o => o.value === cur)) sel.value = cur;
+}
+
+$('refreshDevicesBtn').addEventListener('click', refreshDevices);
+
+$('disconnectBtn').addEventListener('click', async () => {
+  logCmd('adb disconnect');
+  const { data } = await api('/api/disconnect', { method: 'POST' });
+  logOut(data.stdout);
+  logErr(data.stderr);
+});
+
+$('pairWirelessBtn').addEventListener('click', async () => {
+  const address = $('pairAddr').value.trim();
+  const code = $('pairCode2').value.trim();
+  if (!/^[\w.\-]+:\d+$/.test(address)) { logErr('Invalid pairing address (expected host:port)'); return; }
+  if (!/^\d{6}$/.test(code)) { logErr('Pairing code must be 6 digits'); return; }
+  logCmd(`adb pair ${address}  (code: ***)`);
+  const { data } = await api('/api/pair-wireless', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ address, code }),
+  });
+  logOut(data.stdout);
+  logErr(data.stderr);
+});
+
+$('connectWirelessBtn').addEventListener('click', async () => {
+  const address = $('connAddr').value.trim();
+  if (!/^[\w.\-]+:\d+$/.test(address)) { logErr('Invalid address (expected host:port)'); return; }
+  logCmd(`adb connect ${address}`);
+  const { data } = await api('/api/connect-wireless', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ address }),
+  });
+  logOut(data.stdout);
+  logErr(data.stderr);
+  setTimeout(refreshDevices, 2000);
+});
+
+$('togglePw').addEventListener('click', () => {
+  const inp = $('password');
+  if (inp.type === 'password') { inp.type = 'text'; $('togglePw').textContent = 'Hide'; }
+  else { inp.type = 'password'; $('togglePw').textContent = 'Show'; }
+});
+
+$('bssid').addEventListener('input', () => {
+  const el = $('bssid');
+  el.value = el.value.replace(/-/g, ':').toLowerCase();
+});
+
+$('security').addEventListener('change', () => {
+  const sec = $('security').value;
+  $('password').disabled = (sec === 'open');
+  if (sec === 'open') $('password').value = '';
+});
+
+// Profiles
+const PROFILES_KEY = 'wifiProfiles';
+function getProfiles() {
+  try { return JSON.parse(localStorage.getItem(PROFILES_KEY) || '[]'); } catch (e) { return []; }
+}
+function setProfiles(arr) { localStorage.setItem(PROFILES_KEY, JSON.stringify(arr)); }
+function loadProfiles() {
+  const arr = getProfiles();
+  const sel = $('profileSelect');
+  const cur = sel.value;
+  sel.innerHTML = '<option value="">— Saved profiles —</option>';
+  arr.forEach((p, i) => {
+    const o = document.createElement('option');
+    o.value = i;
+    o.textContent = `${p.ssid} (${p.bssid})`;
+    sel.appendChild(o);
+  });
+  sel.value = cur;
+}
+
+$('saveProfileBtn').addEventListener('click', () => {
+  const profile = {
+    ssid: $('ssid').value,
+    bssid: $('bssid').value.trim(),
+    security: $('security').value,
+    password: $('password').value,
+  };
+  if (!profile.ssid) { logErr('SSID required to save'); return; }
+  const arr = getProfiles();
+  arr.push(profile);
+  setProfiles(arr);
+  loadProfiles();
+  logInfo('Profile saved.');
+});
+
+$('loadProfileBtn').addEventListener('click', () => {
+  const idx = $('profileSelect').value;
+  if (idx === '') { logErr('Select a profile'); return; }
+  const arr = getProfiles();
+  const p = arr[Number(idx)];
+  if (!p) return;
+  $('ssid').value = p.ssid || '';
+  $('bssid').value = p.bssid || '';
+  $('security').value = p.security || 'wpa2';
+  $('password').value = p.password || '';
+  $('security').dispatchEvent(new Event('change'));
+  logInfo('Profile loaded.');
+});
+
+$('deleteProfileBtn').addEventListener('click', () => {
+  const idx = $('profileSelect').value;
+  if (idx === '') { logErr('Select a profile'); return; }
+  const arr = getProfiles();
+  arr.splice(Number(idx), 1);
+  setProfiles(arr);
+  loadProfiles();
+  logInfo('Profile deleted.');
+});
+
+const MAC_RE = /^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/;
+
+$('wifiConnectBtn').addEventListener('click', async () => {
+  const dev = selectedDevice();
+  const ssid = $('ssid').value;
+  const bssid = $('bssid').value.trim();
+  const security = $('security').value;
+  const password = $('password').value;
+  if (!dev) { logErr('Select a device first'); return; }
+  if (!ssid) { logErr('SSID required'); return; }
+  if (!MAC_RE.test(bssid)) { logErr('Invalid BSSID/MAC format'); return; }
+  if (security !== 'open' && !password) {
+    logInfo('No password provided - attempting to use saved credentials on device...');
+  }
+
+  const { data } = await api('/api/wifi/connect', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: dev, ssid, bssid, security, password }),
+  });
+  if (Array.isArray(data.steps)) {
+    for (const s of data.steps) {
+      logCmd(s.command);
+      logOut(s.stdout);
+      logErr(s.stderr);
+    }
+  } else {
+    logCmd(data.command);
+    logOut(data.stdout);
+    logErr(data.stderr);
+  }
+  if (data.code === 0) logInfo('Command finished.');
+  // auto-check status
+  setTimeout(() => $('wifiStatusBtn').click(), 1500);
+});
+
+$('wifiDisconnectBtn').addEventListener('click', async () => {
+  const dev = selectedDevice();
+  if (!dev) { logErr('Select a device first'); return; }
+  logCmd(`adb -s ${dev} shell cmd wifi disconnect`);
+  const { data } = await api('/api/wifi/disconnect', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: dev }),
+  });
+  logOut(data.stdout);
+  logErr(data.stderr);
+});
+
+$('scanBtn').addEventListener('click', async () => {
+  const dev = selectedDevice();
+  if (!dev) { logErr('Select a device first'); return; }
+  logCmd(`adb -s ${dev} shell cmd wifi start-scan`);
+  logInfo('Scanning... (2s)');
+  const { data } = await api('/api/wifi/scan', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: dev }),
+  });
+  logCmd(data.command || 'adb ... list-scan-results');
+  logOut(data.stdout);
+  logErr(data.stderr);
+  const nodes = Array.isArray(data.nodes) ? data.nodes : [];
+  lastScanNodes = nodes;
+  if (nodes.length === 0) {
+    $('scanSelectWrap').style.display = 'none';
+    logInfo('No scan results.');
+    return;
+  }
+  $('scanSelectWrap').style.display = 'block';
+  renderScanNodes();
+  logInfo(`Found ${nodes.length} nodes. Select one to fill SSID/BSSID.`);
+});
+
+$('wifiStatusBtn').addEventListener('click', async () => {
+  const dev = selectedDevice();
+  if (!dev) { logErr('Select a device first'); return; }
+  logCmd(`adb -s ${dev} shell cmd wifi status`);
+  const { data } = await api('/api/wifi/status', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: dev }),
+  });
+  logOut(data.stdout);
+  logErr(data.stderr);
+});
+
+$('clearConsoleBtn').addEventListener('click', () => { consoleEl.innerHTML = ''; });
+
+let lastScanNodes = [];
+
+function renderScanNodes() {
+  const sel = $('scanSelect');
+  sel.innerHTML = '<option value="">— Select a scanned node —</option>';
+  const sort = $('scanSort').value;
+  const nodes = [...lastScanNodes];
+  // sort nodes according to selected criterion
+  if (sort === 'rssi') {
+    nodes.sort((a, b) => b.rssi - a.rssi);
+  } else if (sort === 'ssid') {
+    nodes.sort((a, b) => (a.ssid || '').localeCompare(b.ssid || ''));
+  } else if (sort === 'freq') {
+    nodes.sort((a, b) => a.frequency - b.frequency);
+  }
+  // group by SSID
+  const groups = new Map();
+  for (const n of nodes) {
+    const key = n.ssid || '(hidden)';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(n);
+  }
+  // sort group keys
+  const keys = [...groups.keys()].sort((a, b) => {
+    if (sort === 'rssi') {
+      const maxA = Math.max(...groups.get(a).map(n => n.rssi));
+      const maxB = Math.max(...groups.get(b).map(n => n.rssi));
+      return maxB - maxA;
+    }
+    return a.localeCompare(b);
+  });
+  for (const key of keys) {
+    const og = document.createElement('optgroup');
+    og.label = key;
+    // sort within group
+    const groupNodes = [...groups.get(key)];
+    if (sort === 'rssi') groupNodes.sort((a, b) => b.rssi - a.rssi);
+    else if (sort === 'freq') groupNodes.sort((a, b) => a.frequency - b.frequency);
+    for (const n of groupNodes) {
+      const o = document.createElement('option');
+      o.value = `${n.bssid}|${n.ssid}`;
+      o.textContent = `${n.bssid} — ${n.band} (${n.frequency} MHz), ${n.rssi} dBm`;
+      o.dataset.ssid = n.ssid || '';
+      o.dataset.bssid = n.bssid;
+      og.appendChild(o);
+    }
+    sel.appendChild(og);
+  }
+  // auto-fill on change
+  sel.onchange = () => {
+    const opt = sel.options[sel.selectedIndex];
+    if (!opt || !opt.dataset || !opt.dataset.bssid) return;
+    $('ssid').value = opt.dataset.ssid;
+    $('bssid').value = opt.dataset.bssid;
+  };
+}
+
+$('scanSort').addEventListener('change', () => {
+  if (lastScanNodes.length) renderScanNodes();
+});
+
+// init
+loadProfiles();
+refreshDevices();
+</script>
+</body>
+</html>

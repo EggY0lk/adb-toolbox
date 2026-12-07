@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#070b12">
+  <title>ADB Toolbox</title>
+  <style>
+    :root{--bg:#070b12;--panel:#0f1722;--border:rgba(255,255,255,.08);--text:#e5edf6;--muted:#94a3b8;--accent:#3b82f6;--accent2:#10b981;--font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;}
+    *{box-sizing:border-box} html,body{margin:0;height:100%}
+    body{font-family:var(--font);background:var(--bg);color:var(--text);display:flex;flex-direction:column;min-height:100vh}
+    .topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px;border-bottom:1px solid var(--border);background:rgba(15,23,34,.92);backdrop-filter:blur(10px);position:sticky;top:0;z-index:20}
+    .brand{display:flex;align-items:center;gap:10px;min-width:0}
+    .logo{width:32px;height:32px;border-radius:8px;background:linear-gradient(135deg,#1d4ed8,#0f766e);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:14px;color:#fff;flex:0 0 auto}
+    .brand h1{margin:0;font-size:15px;font-weight:650;letter-spacing:.01em;white-space:nowrap}
+    .brand p{margin:2px 0 0;font-size:11px;color:var(--muted)}
+    .nav{display:flex;gap:6px;flex-wrap:wrap}
+    .nav button{appearance:none;border:1px solid var(--border);background:transparent;color:var(--muted);padding:9px 14px;border-radius:8px;font-size:13px;font-weight:600;cursor:pointer;transition:all .15s}
+    .nav button:hover{color:var(--text);background:rgba(255,255,255,.04)}
+    .nav button.active{color:#fff;background:rgba(59,130,246,.18);border-color:rgba(59,130,246,.45)}
+    .nav button .dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:7px;vertical-align:middle;background:#64748b}
+    .nav button.active .dot{background:#60a5fa;box-shadow:0 0 0 3px rgba(96,165,250,.15)}
+    .nav button[data-tab="wifi"].active{background:rgba(16,185,129,.14);border-color:rgba(16,185,129,.4)}
+    .nav button[data-tab="wifi"].active .dot{background:#34d399;box-shadow:0 0 0 3px rgba(52,211,153,.15)}
+    .frame-wrap{flex:1;min-height:0;position:relative}
+    .panel{display:none;width:100%;height:100%;position:absolute;inset:0}
+    .panel.active{display:block}
+    .panel iframe{width:100%;height:100%;border:0;background:var(--bg)}
+    /* make the shell fill viewport minus topbar */
+    main{flex:1;min-height:0;display:flex}
+    .frame-wrap{width:100%;height:calc(100vh - 57px)}
+    @media (max-width:640px){.brand p{display:none}.topbar{padding:10px 12px}.nav button{padding:8px 10px;font-size:12px}.frame-wrap{height:calc(100vh - 54px)}}
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">A</div>
+      <div>
+        <h1>ADB Toolbox</h1>
+        <p>Speedtest &amp; Wi-Fi manager for Android over ADB</p>
+      </div>
+    </div>
+    <nav class="nav" aria-label="Tools">
+      <button class="active" data-tab="speedtest" type="button"><span class="dot"></span>Speedtest Lab</button>
+      <button data-tab="wifi" type="button"><span class="dot"></span>Wi-Fi Manager</button>
+    </nav>
+  </header>
+  <main>
+    <div class="frame-wrap">
+      <section id="panel-speedtest" class="panel active" aria-label="Speedtest Lab">
+        <iframe src="/static/speedtest.html" title="Speedtest Lab"></iframe>
+      </section>
+      <section id="panel-wifi" class="panel" aria-label="Wi-Fi Manager">
+        <iframe src="/static/wifi.html" title="Wi-Fi Manager" loading="lazy"></iframe>
+      </section>
+    </div>
+  </main>
+  <script>
+    (function(){
+      const buttons = Array.from(document.querySelectorAll('.nav button[data-tab]'));
+      const panels = {
+        speedtest: document.getElementById('panel-speedtest'),
+        wifi: document.getElementById('panel-wifi')
+      };
+      function activate(tab, pushHash){
+        buttons.forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+        Object.keys(panels).forEach(k => panels[k].classList.toggle('active', k === tab));
+        if (pushHash) location.hash = tab;
+        try { localStorage.setItem('adb-toolbox-tab', tab); } catch(e) {}
+      }
+      buttons.forEach(b => b.addEventListener('click', () => activate(b.dataset.tab, true)));
+      const fromHash = (location.hash || '').replace('#','');
+      const saved = (() => { try { return localStorage.getItem('adb-toolbox-tab'); } catch(e){ return null; } })();
+      const initial = panels[fromHash] ? fromHash : (panels[saved] ? saved : 'speedtest');
+      activate(initial, false);
+      window.addEventListener('hashchange', () => {
+        const h = (location.hash || '').replace('#','');
+        if (panels[h]) activate(h, false);
+      });
+    })();
+  </script>
+</body>
+</html>
