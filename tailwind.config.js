@@ -1,6 +1,11 @@
 /** @type {import('tailwindcss').Config} */
 module.exports = {
-  content: ['./static/index.html','./static/speedtest.html','./static/wifi.html'],
+  content: [
+    './static/index.html',
+    './static/tools/speedtest/index.html',
+    './static/tools/wifi/index.html',
+    './static/tools/*/index.html'
+  ],
   theme: {
     extend: {
       fontFamily: {

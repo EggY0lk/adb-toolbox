@@ -1,11 +1,11 @@
 # ADB Toolbox
 
-A single local web dashboard that combines two Android-over-ADB tools:
+A single local web dashboard that combines Android-over-ADB tools behind a modular hub.
 
+- **Wi-Fi Manager** (default) — scan nearby Wi-Fi networks on a connected phone and force-connect to a specific BSSID (useful for roaming/band steering tests).
 - **Speedtest Lab** — run the official Ookla Speedtest CLI on one or more Android phones over ADB, with live telemetry, batch runs, and saved history.
-- **Wi-Fi Manager** — scan nearby Wi-Fi networks on a connected phone and force-connect to a specific BSSID (useful for roaming/band steering tests).
 
-Runs locally on `http://127.0.0.1:8080` with a tabbed web UI.
+Runs locally on `http://127.0.0.1:8080`. Open the hub, pick a tool, and switch between tools anytime from the top-right selector.
 
 ## Features
 
@@ -54,9 +54,10 @@ Open http://127.0.0.1:8080 (or use `--open` to launch a browser). Add `--host 0.
 
 ## Usage
 
-- Use the top tabs to switch between **Speedtest Lab** and **Wi-Fi Manager** (both run in the same app).
-- **Speedtest Lab:** install portable ADB → refresh devices → provision the phone binary → pick a server/mode → start a batch.
+- Open `http://127.0.0.1:8080` to see the **hub**, then pick a tool (Wi-Fi Manager is listed first).
+- Use the **top-right tool selector** to switch tools without going back to the hub (or click **Hub** to return).
 - **Wi-Fi Manager:** refresh devices (or pair/connect wirelessly) → scan Wi-Fi nodes → select a BSSID → connect.
+- **Speedtest Lab:** install portable ADB → refresh devices → provision the phone binary → pick a server/mode → start a batch.
 
 ## Notes
 
@@ -65,21 +66,36 @@ Open http://127.0.0.1:8080 (or use `--open` to launch a browser). Add `--host 0.
 - Wi-Fi `cmd wifi connect-network` behavior varies by Android version/OEM; some builds ignore `-b`. BSSIDs are normalized to lowercase.
 - `static/app.css` and `static/chart.umd.min.js` are vendored; Node is only needed to rebuild CSS (`npm install && npm run build:css`).
 
+## Adding a tool (modular)
+
+The frontend is manifest-driven so new ADB tools can be added without changing the hub UI:
+
+1. Create a new folder: `static/tools/<tool-id>/index.html` (self-contained tool UI; use absolute `/api/...` calls to the backend).
+2. Add an entry to `static/tools.json`:
+   ```json
+   { "id": "my-tool", "name": "My Tool", "description": "What it does", "path": "/static/tools/my-tool/index.html", "accent": "#f59e0b", "tag": "Utility" }
+   ```
+3. (Optional) Add any backend endpoints in `server.py` under a clear `/api/<tool>/...` prefix, reusing the shared ADB helpers.
+
+The hub and top-right switcher read `static/tools.json` automatically.
+
 ## Project layout
 
 ```text
 adb-toolbox/
-├── server.py              FastAPI backend (speedtest + wifi APIs)
+├── server.py                  FastAPI backend (shared ADB + tool APIs)
 ├── static/
-│   ├── index.html         tabbed shell
-│   ├── speedtest.html     Speedtest Lab UI
-│   ├── wifi.html          Wi-Fi Manager UI
-│   ├── app.css            compiled Tailwind build
-│   └── chart.umd.min.js   vendored Chart.js
-├── tools/                 portable ADB + Ookla cache (runtime)
-├── ookla_results.db       SQLite history (runtime)
+│   ├── index.html             hub + top-right tool switcher shell
+│   ├── tools.json             tool manifest (add new tools here)
+│   ├── app.css                compiled Tailwind build
+│   ├── chart.umd.min.js       vendored Chart.js
+│   └── tools/
+│       ├── wifi/index.html        Wi-Fi Manager UI
+│       └── speedtest/index.html   Speedtest Lab UI
+├── tools/                     portable ADB + Ookla cache (runtime)
+├── ookla_results.db           SQLite history (runtime)
 ├── requirements.txt
-└── package.json           only needed to rebuild CSS
+└── package.json               only needed to rebuild CSS
 ```
 
 ## License

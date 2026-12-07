@@ -2517,12 +2517,12 @@ async def index() -> FileResponse:
 
 @app.get("/wifi")
 async def wifi_page() -> FileResponse:
-    return FileResponse(STATIC_DIR / "wifi.html")
+    return FileResponse(STATIC_DIR / "tools" / "wifi" / "index.html")
 
 
 @app.get("/speedtest")
 async def speedtest_page() -> FileResponse:
-    return FileResponse(STATIC_DIR / "speedtest.html")
+    return FileResponse(STATIC_DIR / "tools" / "speedtest" / "index.html")
 
 
 if STATIC_DIR.exists():

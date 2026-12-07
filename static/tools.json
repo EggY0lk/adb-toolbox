@@ -1,0 +1,18 @@
+[
+  {
+    "id": "wifi",
+    "name": "Wi-Fi Manager",
+    "description": "Scan nearby Wi-Fi networks and force-connect an Android device to a specific BSSID over ADB.",
+    "path": "/static/tools/wifi/index.html",
+    "accent": "#10b981",
+    "tag": "Network"
+  },
+  {
+    "id": "speedtest",
+    "name": "Speedtest Lab",
+    "description": "Run the official Ookla Speedtest CLI on Android phones over ADB with live telemetry and history.",
+    "path": "/static/tools/speedtest/index.html",
+    "accent": "#3b82f6",
+    "tag": "Performance"
+  }
+]
