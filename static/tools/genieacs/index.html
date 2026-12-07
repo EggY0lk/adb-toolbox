@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#070b12">
+  <title>GenieACS Lab · ADB Toolbox</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <style>
+    .ip-card { background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.08); border-radius: 12px; padding: 14px; position: relative; }
+    .ip-card .val { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 15px; color: #34d399; font-weight: 600; word-break: break-all; }
+    .ip-card .lbl { font-size: 11px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.08em; }
+    .copy-btn { position: absolute; top: 12px; right: 12px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1); color: #cbd5e1; padding: 4px 10px; border-radius: 6px; font-size: 11px; cursor: pointer; }
+    .copy-btn:hover { background: rgba(255,255,255,0.12); color: #fff; }
+    .terminal { background: #000; border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; line-height: 1.45; height: 320px; overflow-y: auto; white-space: pre-wrap; color: #38bdf8; }
+  </style>
+</head>
+<body class="bg-[#070b12] text-[#e5edf6] min-h-screen p-4 sm:p-6">
+  <header class="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.08] pb-4">
+    <div>
+      <div class="flex items-center gap-2">
+        <a href="/#hub" target="_top" class="text-xs text-slate-400 hover:text-white">← Hub</a>
+        <span class="text-slate-600">/</span>
+        <h1 class="text-lg font-bold text-white">GenieACS Lab</h1>
+        <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">TR-069 / CWMP</span>
+      </div>
+      <p class="text-xs text-slate-400 mt-1">Run a standalone GenieACS Auto-Configuration Server on your Samsung / Android phone over ADB.</p>
+    </div>
+    <div class="flex items-center gap-2">
+      <button id="btn-refresh" class="btn btn-ghost text-xs" type="button">↻ Refresh Status</button>
+      <a id="btn-ui" class="btn btn-primary text-xs hidden" href="http://localhost:3000" target="_blank">Open GenieACS UI (3000) ↗</a>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto space-y-6">
+    <!-- Device Selection & Quick Controls -->
+    <section class="card p-4 sm:p-5">
+      <div class="flex flex-wrap items-center justify-between gap-4 mb-4">
+        <div>
+          <div class="eyebrow">01 · Target Device</div>
+          <h2 class="text-sm font-semibold text-white">Select Samsung / Android Phone</h2>
+        </div>
+        <div class="flex items-center gap-2">
+          <select id="device-select" class="field text-xs py-1.5 px-3 min-w-[220px]" aria-label="Device">
+            <option value="">Searching for devices…</option>
+          </select>
+          <button id="btn-bootstrap" class="btn btn-secondary text-xs" type="button">Bootstrap Termux</button>
+          <button id="btn-provision" class="btn btn-primary text-xs" type="button">⚡ 1-Click Install & Provision</button>
+        </div>
+      </div>
+
+      <!-- Prominent IP & Copy Cards -->
+      <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4 mt-4">
+        <div class="ip-card">
+          <button class="copy-btn" type="button" data-copy="lan-ip">Copy</button>
+          <div class="lbl">Samsung LAN IP</div>
+          <div id="card-lan-ip" class="val mt-1">—</div>
+          <div class="text-[10px] text-slate-500 mt-1">For router port forwarding destination</div>
+        </div>
+        <div class="ip-card">
+          <button class="copy-btn" type="button" data-copy="lan-acs">Copy</button>
+          <div class="lbl">LAN ACS URL (TR-069)</div>
+          <div id="card-lan-acs" class="val mt-1">—</div>
+          <div class="text-[10px] text-slate-500 mt-1">For routers on same Wi-Fi / LAN</div>
+        </div>
+        <div class="ip-card">
+          <button class="copy-btn" type="button" data-copy="pub-acs">Copy</button>
+          <div class="lbl">Public WAN ACS URL</div>
+          <div id="card-pub-acs" class="val mt-1">—</div>
+          <div class="text-[10px] text-slate-500 mt-1">Via router port forward on TCP 7547</div>
+        </div>
+        <div class="ip-card">
+          <button class="copy-btn" type="button" data-copy="mac">Copy</button>
+          <div class="lbl">Samsung Wi-Fi MAC</div>
+          <div id="card-mac" class="val mt-1">—</div>
+          <div class="text-[10px] text-slate-500 mt-1">For static DHCP reservation</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Service Controls & Port Forwarding -->
+    <div class="grid gap-6 lg:grid-cols-3">
+      <!-- Controls -->
+      <section class="card p-4 sm:p-5 lg:col-span-1 space-y-4">
+        <div>
+          <div class="eyebrow">02 · Server Control</div>
+          <h2 class="text-sm font-semibold text-white">GenieACS Daemons</h2>
+        </div>
+        <div class="grid grid-cols-3 gap-2">
+          <button id="btn-start" class="btn bg-emerald-600 hover:bg-emerald-500 text-white text-xs py-2" type="button">Start</button>
+          <button id="btn-stop" class="btn bg-rose-600 hover:bg-rose-500 text-white text-xs py-2" type="button">Stop</button>
+          <button id="btn-restart" class="btn bg-amber-600 hover:bg-amber-500 text-white text-xs py-2" type="button">Restart</button>
+        </div>
+
+        <div class="border-t border-white/[0.08] pt-4">
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-xs font-semibold text-white">ADB Port Tunnels</span>
+            <button id="btn-forward-toggle" class="btn btn-ghost text-[10px] py-1 px-2" type="button">Enable Tunnels (3000/7547/7557)</button>
+          </div>
+          <p class="text-[11px] text-slate-400">Allows accessing Samsung's GenieACS UI at <code class="text-emerald-400">http://localhost:3000</code> on your laptop.</p>
+        </div>
+
+        <div class="border-t border-white/[0.08] pt-4">
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-xs font-semibold text-white">Port 7547 Reachability</span>
+            <button id="btn-net-check" class="btn btn-secondary text-[10px] py-1 px-2" type="button">Test Reachability</button>
+          </div>
+          <div id="net-check-result" class="text-[11px] text-slate-400 bg-black/30 p-2 rounded border border-white/5">Click test to check WAN TCP 7547.</div>
+        </div>
+      </section>
+
+      <!-- Live Logs -->
+      <section class="card p-4 sm:p-5 lg:col-span-2 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div class="eyebrow">03 · Live Logs</div>
+            <h2 class="text-sm font-semibold text-white">Termux Execution Output</h2>
+          </div>
+          <div class="flex items-center gap-2">
+            <div class="seg text-xs" role="group">
+              <button id="log-type-install" class="active px-3 py-1 bg-blue-600 text-white rounded-l" type="button">Install Log</button>
+              <button id="log-type-runtime" class="px-3 py-1 bg-slate-800 text-slate-300 rounded-r" type="button">Runtime Log</button>
+            </div>
+            <button id="btn-clear-log" class="btn btn-ghost text-xs py-1 px-2" type="button">Clear</button>
+          </div>
+        </div>
+        <div id="terminal" class="terminal">Select a device and view live installation/runtime output here…</div>
+      </section>
+    </div>
+
+    <!-- Connected CPEs (TR-069) -->
+    <section class="card p-4 sm:p-5 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <div class="eyebrow">04 · CPE Management</div>
+          <h2 class="text-sm font-semibold text-white">Connected Routers &amp; ONTs (TR-069)</h2>
+          <p class="text-[11px] text-slate-400 mt-0.5">Point any router's TR-069 ACS URL to the Samsung ACS URL above to manage it here.</p>
+        </div>
+        <button id="btn-refresh-cpes" class="btn btn-ghost text-xs" type="button">↻ Refresh CPE List</button>
+      </div>
+
+      <div class="overflow-x-auto">
+        <table class="w-full text-left text-xs">
+          <thead class="bg-white/[0.03] text-slate-400 uppercase text-[10px] border-b border-white/[0.08]">
+            <tr>
+              <th class="p-3">Serial / Device ID</th>
+              <th class="p-3">Product / Model</th>
+              <th class="p-3">IP Address</th>
+              <th class="p-3">Last Inform</th>
+              <th class="p-3 text-right">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="cpe-table-body" class="divide-y divide-white/[0.04]">
+            <tr>
+              <td colspan="5" class="p-4 text-center text-slate-500">No CPE routers connected yet, or GenieACS NBI offline.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <!-- Toast -->
+  <div id="toast" class="fixed bottom-4 right-4 z-50 hidden rounded-lg bg-emerald-600 text-white px-4 py-2.5 text-xs font-semibold shadow-lg"></div>
+
+  <script>
+    (function () {
+      const $ = (id) => document.getElementById(id);
+      let selectedSerial = '';
+      let activeLogType = 'install';
+      let eventSource = null;
+
+      function showToast(msg, duration = 2500) {
+        const t = $('toast');
+        t.textContent = msg;
+        t.classList.remove('hidden');
+        setTimeout(() => t.classList.add('hidden'), duration);
+      }
+
+      async function api(path, opts) {
+        try {
+          const res = await fetch(path, opts);
+          const data = await res.json().catch(() => ({}));
+          return { ok: res.ok, status: res.status, data };
+        } catch (e) {
+          return { ok: false, status: 500, data: { error: e.message } };
+        }
+      }
+
+      async function loadDevices() {
+        const { ok, data } = await api('/api/wifi/devices');
+        const sel = $('device-select');
+        sel.innerHTML = '';
+        const devices = (data.devices || []).filter(d => d.state === 'device');
+        if (!devices.length) {
+          sel.innerHTML = '<option value="">— No authorized devices —</option>';
+          selectedSerial = '';
+          return;
+        }
+        devices.forEach(d => {
+          const opt = document.createElement('option');
+          opt.value = d.id || d.serial;
+          opt.textContent = `${d.id || d.serial} ${d.info ? '· ' + d.info : ''}`;
+          sel.appendChild(opt);
+        });
+        selectedSerial = sel.value;
+        refreshStatus();
+      }
+
+      async function refreshStatus() {
+        if (!selectedSerial) return;
+        const { ok, data } = await api(`/api/genieacs/status?serial=${encodeURIComponent(selectedSerial)}`);
+        if (!ok || !data) return;
+
+        $('card-lan-ip').textContent = data.lan_ip || '—';
+        $('card-lan-acs').textContent = data.lan_acs_url || '—';
+        $('card-pub-acs').textContent = data.public_acs_url || '—';
+        $('card-mac').textContent = data.wifi_mac || '—';
+
+        if (data.ui_ready) {
+          $('btn-ui').classList.remove('hidden');
+        } else {
+          $('btn-ui').classList.add('hidden');
+        }
+      }
+
+      // Copy helpers
+      document.querySelectorAll('.copy-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const type = btn.dataset.copy;
+          let val = '';
+          if (type === 'lan-ip') val = $('card-lan-ip').textContent;
+          else if (type === 'lan-acs') val = $('card-lan-acs').textContent;
+          else if (type === 'pub-acs') val = $('card-pub-acs').textContent;
+          else if (type === 'mac') val = $('card-mac').textContent;
+          if (val && val !== '—') {
+            navigator.clipboard.writeText(val);
+            showToast(`Copied ${val} to clipboard!`);
+          }
+        });
+      });
+
+      $('device-select').addEventListener('change', (e) => {
+        selectedSerial = e.target.value;
+        refreshStatus();
+        loadCpes();
+      });
+
+      $('btn-refresh').addEventListener('click', () => {
+        loadDevices();
+        showToast('Status refreshed');
+      });
+
+      $('btn-bootstrap').addEventListener('click', async () => {
+        if (!selectedSerial) { showToast('Select a device first', 2000); return; }
+        showToast('Bootstrapping Termux permissions…', 3000);
+        const { ok, data } = await api('/api/genieacs/bootstrap-termux', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ serial: selectedSerial })
+        });
+        if (ok) showToast('Termux bootstrapped successfully!');
+        else showToast('Bootstrap failed: ' + (data.error || 'unknown'), 3000);
+      });
+
+      $('btn-provision').addEventListener('click', async () => {
+        if (!selectedSerial) { showToast('Select a device first', 2000); return; }
+        showToast('Starting 1-click installation on phone…', 4000);
+        const { ok, data } = await api('/api/genieacs/provision', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ serial: selectedSerial })
+        });
+        if (ok) {
+          showToast('Installation started in Termux! Check logs.');
+          connectLogStream();
+        } else {
+          showToast('Provision failed: ' + (data.error || 'unknown'), 3000);
+        }
+      });
+
+      async function controlService(action) {
+        if (!selectedSerial) { showToast('Select a device first', 2000); return; }
+        showToast(`Sending ${action} command…`);
+        const { ok, data } = await api('/api/genieacs/service', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ serial: selectedSerial, action })
+        });
+        if (ok) showToast(`Service ${action} command executed`);
+        else showToast(`Failed: ${data.error || 'unknown'}`, 3000);
+      }
+
+      $('btn-start').addEventListener('click', () => controlService('start'));
+      $('btn-stop').addEventListener('click', () => controlService('stop'));
+      $('btn-restart').addEventListener('click', () => controlService('restart'));
+
+      $('btn-forward-toggle').addEventListener('click', async () => {
+        if (!selectedSerial) { showToast('Select a device first', 2000); return; }
+        showToast('Setting up ADB port forwards (3000, 7547, 7557)…');
+        const { ok, data } = await api('/api/genieacs/forward', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ serial: selectedSerial, action: 'enable' })
+        });
+        if (ok) showToast('ADB port forwards active!');
+        else showToast('Forward failed', 2000);
+      });
+
+      $('btn-net-check').addEventListener('click', async () => {
+        if (!selectedSerial) { showToast('Select a device first', 2000); return; }
+        $('net-check-result').textContent = 'Testing public reachability on port 7547…';
+        const { ok, data } = await api(`/api/genieacs/network-check?serial=${encodeURIComponent(selectedSerial)}&port=7547`);
+        if (ok && data) {
+          $('net-check-result').innerHTML = `LAN IP: <b>${data.lan_ip}</b><br>Public IP: <b>${data.public_ip}</b><br>Port 7547 Reachable: <b class="${data.reachable ? 'text-emerald-400' : 'text-rose-400'}">${data.reachable ? 'YES (Open)' : 'NO (Closed / CGNAT)'}</b><br><span class="text-[10px] text-slate-400">${data.message}</span>`;
+        } else {
+          $('net-check-result').textContent = 'Network check failed.';
+        }
+      });
+
+      // Log streaming
+      function connectLogStream() {
+        if (eventSource) eventSource.close();
+        const term = $('terminal');
+        term.textContent = `--- Tailing ${activeLogType}.log ---\n`;
+        if (!selectedSerial) return;
+
+        eventSource = new EventSource(`/api/genieacs/logs/stream?serial=${encodeURIComponent(selectedSerial)}&type=${activeLogType}`);
+        eventSource.onmessage = (event) => {
+          try {
+            const d = JSON.parse(event.data);
+            if (d.line) {
+              term.textContent += d.line + '\n';
+              term.scrollTop = term.scrollHeight;
+            }
+          } catch (e) {}
+        };
+        eventSource.onerror = () => {
+          // silent retry or close
+        };
+      }
+
+      $('log-type-install').addEventListener('click', () => {
+        activeLogType = 'install';
+        $('log-type-install').className = 'px-3 py-1 bg-blue-600 text-white rounded-l';
+        $('log-type-runtime').className = 'px-3 py-1 bg-slate-800 text-slate-300 rounded-r';
+        connectLogStream();
+      });
+
+      $('log-type-runtime').addEventListener('click', () => {
+        activeLogType = 'runtime';
+        $('log-type-runtime').className = 'px-3 py-1 bg-blue-600 text-white rounded-r';
+        $('log-type-install').className = 'px-3 py-1 bg-slate-800 text-slate-300 rounded-l';
+        connectLogStream();
+      });
+
+      $('btn-clear-log').addEventListener('click', () => {
+        $('terminal').textContent = '';
+      });
+
+      // CPEs
+      async function loadCpes() {
+        if (!selectedSerial) return;
+        const { ok, data } = await api(`/api/genieacs/devices?serial=${encodeURIComponent(selectedSerial)}`);
+        const tbody = $('cpe-table-body');
+        tbody.innerHTML = '';
+        const devices = data.devices || [];
+        if (!devices.length) {
+          tbody.innerHTML = `<tr><td colspan="5" class="p-4 text-center text-slate-500">No CPE routers connected yet. Point your router's TR-069 ACS URL to <code class="text-emerald-400">${$('card-lan-acs').textContent}</code></td></tr>`;
+          return;
+        }
+        devices.forEach(cpe => {
+          const tr = document.createElement('tr');
+          tr.className = 'hover:bg-white/[0.02]';
+          tr.innerHTML = `
+            <td class="p-3 font-mono text-emerald-300">${cpe._id}</td>
+            <td class="p-3">${cpe.ProductClass || cpe.Manufacturer || 'Unknown'}</td>
+            <td class="p-3 font-mono text-slate-300">${cpe._ip || '—'}</td>
+            <td class="p-3 text-slate-400">${cpe._lastInform ? new Date(cpe._lastInform).toLocaleString() : '—'}</td>
+            <td class="p-3 text-right space-x-1">
+              <button class="btn btn-ghost text-[10px] py-1 px-2" onclick="triggerCpeTask('${cpe._id}', 'refresh')">Refresh</button>
+              <button class="btn btn-ghost text-[10px] py-1 px-2 text-amber-300" onclick="triggerCpeTask('${cpe._id}', 'reboot')">Reboot</button>
+            </td>
+          `;
+          tbody.appendChild(tr);
+        });
+      }
+
+      window.triggerCpeTask = async function(deviceId, task) {
+        showToast(`Sending ${task} task to CPE ${deviceId}…`);
+        const { ok } = await api('/api/genieacs/cpe-task', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ serial: selectedSerial, deviceId, task })
+        });
+        if (ok) {
+          showToast('CPE task queued successfully!');
+          setTimeout(loadCpes, 2000);
+        } else {
+          showToast('Failed to queue task', 2000);
+        }
+      };
+
+      $('btn-refresh-cpes').addEventListener('click', loadCpes);
+
+      loadDevices();
+      setTimeout(connectLogStream, 1000);
+    })();
+  </script>
+</body>
+</html>
