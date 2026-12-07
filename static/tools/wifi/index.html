@@ -264,18 +264,28 @@ function selectedDevice() {
 
 async function refreshDevices() {
   logInfo('--- adb devices -l ---');
-  const { data } = await api('/api/devices');
+  let { data } = await api('/api/wifi/devices');
+  if (!data || !Array.isArray(data.devices)) {
+    ({ data } = await api('/api/devices'));
+  }
   logCmd(data.command || 'adb devices -l');
   logOut(data.stdout);
-  logErr(data.stderr);
+  logErr(data.stderr || data.error || '');
   const sel = $('deviceSelect');
   const cur = sel.value;
   sel.innerHTML = '';
-  if (!data.devices || data.devices.length === 0) {
+  const devices = (data.devices || []).map(d => {
+    const id = d.id || d.serial || '';
+    const state = d.state || (d.authorized ? 'device' : 'unknown');
+    const info = d.info || [d.model, d.android ? `android-${d.android}` : ''].filter(Boolean).join(' ');
+    return { id, state, info };
+  }).filter(d => d.id);
+  if (devices.length === 0) {
     sel.innerHTML = '<option value="">— No devices found —</option>';
+    if (data && data.error) logErr(data.error);
     return;
   }
-  data.devices.forEach(d => {
+  devices.forEach(d => {
     const o = document.createElement('option');
     o.value = d.id;
     o.textContent = `${d.id}  [${d.state}]${d.info ? '  ' + d.info : ''}`;
