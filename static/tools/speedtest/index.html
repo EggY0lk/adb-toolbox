@@ -88,7 +88,7 @@
               </div>
               <p id="adb-source" class="mt-1 text-[11px] uppercase tracking-[0.16em] text-slate-500">Resolving executable</p>
             </div>
-            <span id="adb-portable-chip" class="pill pill-muted">Portable</span>
+            <span id="adb-portable-chip" class="pill pill-muted">ADB</span>
           </div>
 
           <div class="mt-3 rounded-lg border border-white/[0.06] bg-black/30 p-2.5">
@@ -652,8 +652,8 @@
     $("adb-version").textContent = adb.version || (adb.error ? "Version check failed" : "—");
     $("adb-host").textContent = adb.host_os && adb.host_arch ? `${adb.host_os} / ${adb.host_arch}` : "—";
     $("adb-portable-path").textContent = adb.portable_path || "./tools/platform-tools/";
-    $("adb-portable-chip").className = `pill ${adb.portable_ready ? "pill-ok" : "pill-muted"}`;
-    $("adb-portable-chip").textContent = adb.portable_ready ? "Portable ready" : "Not downloaded";
+    $("adb-portable-chip").className = `pill ${adb.ready ? (adb.source === "portable" ? "pill-ok" : "pill-warn") : "pill-muted"}`;
+    $("adb-portable-chip").textContent = adb.source ? `${adb.source} ADB` : "ADB";
 
     const error = $("adb-error");
     if (adb.error) {
