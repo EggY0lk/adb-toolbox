@@ -2733,14 +2733,29 @@ async def api_genieacs_status(serial: str) -> dict[str, Any]:
 async def api_genieacs_bootstrap(payload: GenieDeviceRequest) -> dict[str, Any]:
     serial = _need_device(payload.serial)
     def _work() -> dict[str, Any]:
+        # Stage a bootstrap script in /data/local/tmp (readable by Termux without storage permission)
+        adb_shell(serial, "mkdir -p /data/local/tmp/adb_toolbox_genieacs && chmod 777 /data/local/tmp/adb_toolbox_genieacs", timeout=10)
+        script = (
+            "#!/data/data/com.termux/files/usr/bin/bash\n"
+            "mkdir -p ~/.termux\n"
+            "if ! grep -q \"allow-external-apps\" ~/.termux/termux.properties 2>/dev/null; then\n"
+            "  echo \"allow-external-apps=true\" >> ~/.termux/termux.properties\n"
+            "fi\n"
+            "termux-reload-settings || true\n"
+            "echo BOOTSTRAP_OK\n"
+        )
+        local_script = TOOLS_DIR / "bootstrap_termux.sh"
+        local_script.write_text(script, encoding="utf-8", newline="\n")
+        run_adb(["push", str(local_script), "/data/local/tmp/adb_toolbox_genieacs/bootstrap_termux.sh"], serial=serial, timeout=15)
+        adb_shell(serial, "chmod 755 /data/local/tmp/adb_toolbox_genieacs/bootstrap_termux.sh", timeout=10)
+
         # Launch Termux to foreground
-        run_adb(["shell", "monkey", "-p", "com.termux", "-c", "android.intent.category.LAUNCHER", "1"], timeout=10)
+        run_adb(["shell", "monkey", "-p", "com.termux", "-c", "android.intent.category.LAUNCHER", "1"], serial=serial, timeout=10)
         time.sleep(2.0)
-        # Send input text with %s for spaces (no quotes, no backslashes)
-        cmd_text = "mkdir%s-p%s~/.termux%s&&%secho%sallow-external-apps=true%s>>%s~/.termux/termux.properties%s&&%stermux-reload-settings"
-        run_adb(["shell", "input", "text", cmd_text], serial=serial, timeout=10)
+        # Type a simple command (no shell metacharacters like & or > that adb input text can't handle)
+        run_adb(["shell", "input", "text", "sh%s/data/local/tmp/adb_toolbox_genieacs/bootstrap_termux.sh"], serial=serial, timeout=10)
         run_adb(["shell", "input", "keyevent", "66"], serial=serial, timeout=5)
-        return {"ok": True}
+        return {"ok": True, "message": "Bootstrap command sent to Termux"}
     return await asyncio.to_thread(_work)
 
 @app.post("/api/genieacs/provision")
