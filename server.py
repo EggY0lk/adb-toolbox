@@ -2882,3 +2882,50 @@ async def api_genieacs_cpe_task(payload: GenieCpeTaskRequest) -> dict[str, Any]:
         return {"ok": True, "status": res.status}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/")
+async def index() -> FileResponse:
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/wifi")
+async def wifi_page() -> FileResponse:
+    return FileResponse(STATIC_DIR / "tools" / "wifi" / "index.html")
+
+
+@app.get("/speedtest")
+async def speedtest_page() -> FileResponse:
+    return FileResponse(STATIC_DIR / "tools" / "speedtest" / "index.html")
+
+
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+
+def main() -> None:
+    global BIND_HOST, BIND_PORT
+    parser = argparse.ArgumentParser(description=APP_NAME)
+    parser.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8080, help="Port (default: 8080)")
+    parser.add_argument("--open", action="store_true", help="Open the dashboard in a browser")
+    args = parser.parse_args()
+    BIND_HOST = args.host
+    BIND_PORT = args.port
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    if args.open:
+        threading.Timer(1.2, lambda: webbrowser.open(f"http://localhost:{args.port}")).start()
+    uvicorn.run(app, host=args.host, port=args.port)
+
+
+if __name__ == "__main__":
+    main()
