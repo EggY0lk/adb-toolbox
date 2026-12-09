@@ -80,6 +80,22 @@
           <div class="text-[10px] text-slate-500 mt-1">For static DHCP reservation</div>
         </div>
       </div>
+
+      <p class="mt-4 text-[10px] text-slate-500">
+        Zero-touch ADB control needs Termux installed from F-Droid or GitHub with <code class="text-slate-300">allow-external-apps=true</code>.
+        The Google Play Termux build has no external command service, so it falls back to a copyable one-line command.
+      </p>
+
+      <div id="manual-command-panel" class="hidden mt-4 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="min-w-0">
+            <div class="text-[11px] font-semibold text-amber-200">If nothing started in Termux, paste this one command</div>
+            <div class="text-[10px] text-amber-200/70">This Termux build does not accept ADB-injected input. Open Termux, long-press → Paste, then press Enter. The job runs detached, so you can leave Termux afterwards.</div>
+            <code id="manual-command-text" class="block mt-1 text-[11px] text-emerald-300 break-all"></code>
+          </div>
+          <button id="btn-copy-manual" class="btn btn-secondary text-[11px] py-1 px-2 whitespace-nowrap" type="button">Copy command</button>
+        </div>
+      </div>
     </section>
 
     <!-- Service Controls & Port Forwarding -->
@@ -289,6 +305,38 @@
         }
       }
 
+      // Manual Termux command fallback (Termux builds without RunCommandService).
+      function manualDispatch(data) {
+        if (!data) return null;
+        if (data.manual_command) return data;
+        if (data.dispatch) return data.dispatch;
+        if (data.result) return data.result;
+        const steps = data.steps || {};
+        for (const key of ['termux_revert']) {
+          const v = steps[key];
+          if (v && typeof v === 'object') return v;
+        }
+        return null;
+      }
+      function showManualCommand(data) {
+        const d = manualDispatch(data);
+        const cmd = d && d.manual_command;
+        if (!cmd) return;
+        $('manual-command-text').textContent = cmd;
+        $('manual-command-panel').classList.remove('hidden');
+        $('manual-command-panel').scrollIntoView({ block: 'nearest' });
+      }
+      $('btn-copy-manual').addEventListener('click', async () => {
+        const cmd = $('manual-command-text').textContent;
+        if (!cmd) return;
+        try {
+          await navigator.clipboard.writeText(cmd);
+          showToast('Command copied. Paste it in Termux and press Enter.');
+        } catch (e) {
+          showToast('Copy failed — select the command text and copy manually.', 5000);
+        }
+      });
+
       // Copy helpers
       document.querySelectorAll('.copy-btn').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -323,6 +371,7 @@
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ serial: selectedSerial })
             });
+            showManualCommand(data);
             await refreshStatus();
             if (ok && data && data.public_ip) showToast('Detected WAN IP: ' + data.public_ip, 4000);
             else showToast('Public IP not detected. Use Set WAN IP if needed.', 5000);
@@ -371,6 +420,7 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ serial: selectedSerial })
           });
+          showManualCommand(data);
           if (ok) showToast((data && data.message) || 'Bootstrap command sent to Termux. Accept any prompt there if shown.', 5000);
           else showToast('Bootstrap failed: ' + ((data && (data.error || data.detail)) || 'unknown'), 4000);
         } catch (e) {
@@ -395,6 +445,7 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ serial: selectedSerial })
           });
+          showManualCommand(data);
           if (ok) {
             showToast(data.message || 'Install command sent to Termux. Watch the log below.', 5000);
             activeLogType = 'install';
@@ -424,6 +475,7 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ serial: selectedSerial, action })
         });
+        showManualCommand(data);
         if (ok) {
           showToast(`Service ${action} command sent to Termux`);
           activeLogType = 'runtime';
@@ -492,6 +544,7 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
           });
+          showManualCommand(data);
           const tail = data && data.log_tail ? data.log_tail : '';
           if (data && data.ok !== false && ok) {
             if (tail) $('terminal').textContent = tail + '\n';
@@ -601,6 +654,7 @@
             return;
           }
           renderHealth(data);
+          showManualCommand(data);
           if (data.status === 'ok') showToast('All dependencies and services are healthy.', 5000);
           else if (data.status === 'warn') showToast('Healthy with warnings — see checklist.', 6000);
           else if (data.status === 'incomplete') showToast(data.message || 'Health check incomplete; keep Termux visible and retry.', 7000);

@@ -10,3 +10,4 @@ tools/.adb-install-*/
 ookla_results.db
 ookla_results.db-shm
 ookla_results.db-wal
+tools/*.sh

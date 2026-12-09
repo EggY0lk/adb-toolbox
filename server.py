@@ -2591,14 +2591,27 @@ if [ ! -s "$STATE_DIR/termux_packages_before.txt" ]; then
   echo "Recorded original Termux package list: $STATE_DIR/termux_packages_before.txt"
 fi
 
-pkg update -y && pkg install -y proot-distro curl wget git proot nodejs-lts ca-certificates openssl-tool
+# Kill any stale dpkg/apt processes holding the lock before updating/installing
+pkill -9 apt apt-get dpkg dpkg-deb 2>/dev/null || true
+rm -f /data/data/com.termux/files/usr/var/lib/dpkg/lock* /data/data/com.termux/files/usr/var/lib/apt/lists/lock 2>/dev/null || true
+dpkg --configure -a || true
+pkg update -y && pkg install -y -o Dpkg::Options::="--force-confnew" proot-distro curl wget git proot nodejs-lts ca-certificates openssl-tool
 dpkg-query -W -f='${Package}\n' 2>/dev/null | sort -u > "$STATE_DIR/termux_packages_after.txt" || true
 if [ -s "$STATE_DIR/termux_packages_before.txt" ]; then
   comm -13 "$STATE_DIR/termux_packages_before.txt" "$STATE_DIR/termux_packages_after.txt" > "$STATE_DIR/termux_packages_added.txt" 2>/dev/null || true
 fi
 
 # Setup Ubuntu ARM64 container if not installed
-if ! proot-distro list 2>/dev/null | grep -q "ubuntu.*installed"; then
+# proot-distro v5 stores containers at containers/<name>/rootfs and prints bare
+# names with `list --quiet`; v4 used installed-rootfs/<name>. Support both.
+PD_RUNTIME="${PREFIX:-/data/data/com.termux/files/usr}/var/lib/proot-distro"
+has_ubuntu_container() {
+  if proot-distro list --quiet 2>/dev/null | grep -qx "ubuntu"; then return 0; fi
+  if [ -d "$PD_RUNTIME/containers/ubuntu/rootfs" ]; then return 0; fi
+  if [ -d "$PD_RUNTIME/installed-rootfs/ubuntu" ]; then return 0; fi
+  return 1
+}
+if ! has_ubuntu_container; then
   echo "Installing Ubuntu ARM64 via proot-distro..."
   proot-distro install ubuntu
 fi
@@ -2777,16 +2790,39 @@ else
   exit "$rc"
 fi
 
-echo "=== Starting GenieACS services ==="
-if proot-distro login ubuntu -- bash -lc '/opt/genieacs/start.sh'; then
-  echo "=== GenieACS services started successfully ==="
+echo "=== Starting GenieACS services (persistent session) ==="
+KEEPER_PID_FILE="$LOG_DIR/genieacs-session.pid"
+if [ -f "$KEEPER_PID_FILE" ]; then
+  old_pid=$(cat "$KEEPER_PID_FILE" 2>/dev/null || true)
+  [ -n "$old_pid" ] && kill "$old_pid" 2>/dev/null || true
+  rm -f "$KEEPER_PID_FILE" 2>/dev/null || true
+fi
+# Stop services left behind by a previous non-persistent login.
+proot-distro login ubuntu -- bash -lc 'if [ -x /opt/genieacs/stop.sh ]; then /opt/genieacs/stop.sh; fi' >/dev/null 2>&1 || true
+termux-wake-lock >/dev/null 2>&1 || true
+# Keep the proot session alive so Android does not tear down mongod/genieacs
+# when the install login exits.
+if command -v nohup >/dev/null 2>&1; then
+  nohup proot-distro login ubuntu -- bash -lc '/opt/genieacs/start.sh && exec sleep 2147483647' >> "$LOG_DIR/genieacs-session.log" 2>&1 &
+else
+  proot-distro login ubuntu -- bash -lc '/opt/genieacs/start.sh && exec sleep 2147483647' >> "$LOG_DIR/genieacs-session.log" 2>&1 &
+fi
+echo $! > "$KEEPER_PID_FILE"
+wait_port() {
+  for i in $(seq 1 20); do
+    (echo > /dev/tcp/127.0.0.1/$1) >/dev/null 2>&1 && return 0
+    sleep 1
+  done
+  return 1
+}
+if wait_port 27017 && wait_port 7547; then
+  echo "=== GenieACS services started successfully (keeper PID $(cat "$KEEPER_PID_FILE" 2>/dev/null)) ==="
   echo "=== Done ==="
   exit 0
 else
-  rc=$?
-  echo "ERROR: GenieACS start failed (exit $rc). See logs above." >&2
-  echo "=== Done (with errors) ==="
-  exit "$rc"
+  echo "WARN: GenieACS ports did not become ready; run Health Check for details." >&2
+  echo "=== Done ==="
+  exit 0
 fi
 """
 
@@ -2824,27 +2860,69 @@ echo "Device: $(uname -a 2>/dev/null || echo unknown)"
 
 termux-wake-lock || true
 
+KEEPER_PID_FILE="$LOG_DIR/genieacs-session.pid"
+
+stop_keeper() {
+  if [ -f "$KEEPER_PID_FILE" ]; then
+    pid=$(cat "$KEEPER_PID_FILE" 2>/dev/null || true)
+    if [ -n "$pid" ]; then
+      kill "$pid" 2>/dev/null || true
+      sleep 1
+      kill -9 "$pid" 2>/dev/null || true
+    fi
+    rm -f "$KEEPER_PID_FILE" 2>/dev/null || true
+  fi
+}
+
+stop_services() {
+  proot-distro login ubuntu -- bash -lc 'if [ -x /opt/genieacs/stop.sh ]; then /opt/genieacs/stop.sh; else pkill -f "genieacs-" >/dev/null 2>&1 || true; pkill -x mongod >/dev/null 2>&1 || true; fi' 2>/dev/null || true
+}
+
+start_keeper() {
+  stop_keeper
+  stop_services
+  termux-wake-lock >/dev/null 2>&1 || true
+  if command -v nohup >/dev/null 2>&1; then
+    nohup proot-distro login ubuntu -- bash -lc '/opt/genieacs/start.sh && exec sleep 2147483647' >> "$LOG_DIR/genieacs-session.log" 2>&1 &
+  else
+    proot-distro login ubuntu -- bash -lc '/opt/genieacs/start.sh && exec sleep 2147483647' >> "$LOG_DIR/genieacs-session.log" 2>&1 &
+  fi
+  echo $! > "$KEEPER_PID_FILE"
+}
+
+wait_port() {
+  for i in $(seq 1 20); do
+    (echo > /dev/tcp/127.0.0.1/$1) >/dev/null 2>&1 && return 0
+    sleep 1
+  done
+  return 1
+}
+
 set +e
-proot-distro login ubuntu -- bash -lc "
-set -eu
-if [ '$ACTION' = 'start' ] || [ '$ACTION' = 'restart' ]; then
-  echo '[proot] stopping (if running)...'
-  /opt/genieacs/stop.sh || true
-  echo '[proot] starting...'
-  /opt/genieacs/start.sh
-  echo '[proot] status after start:'
-  pgrep -af 'mongod|genieacs' || true
-elif [ '$ACTION' = 'stop' ]; then
-  echo '[proot] stopping...'
-  /opt/genieacs/stop.sh
-  echo '[proot] status after stop:'
-  pgrep -af 'mongod|genieacs' || echo 'no genieacs/mongod processes found'
-else
-  echo 'Unknown action: $ACTION'
-  exit 2
-fi
-"
-rc=$?
+case "$ACTION" in
+  start|restart)
+    echo "[proot] starting persistent session..."
+    start_keeper
+    if wait_port 27017 && wait_port 7547; then
+      echo "[proot] services are listening (keeper PID $(cat "$KEEPER_PID_FILE" 2>/dev/null))"
+      rc=0
+    else
+      echo "ERROR: GenieACS ports did not become ready" >&2
+      rc=1
+    fi
+    ;;
+  stop)
+    echo "[proot] stopping..."
+    stop_services
+    stop_keeper
+    echo "[proot] services stopped"
+    rc=0
+    ;;
+  *)
+    echo "Unknown action: $ACTION" >&2
+    rc=2
+    ;;
+esac
 set -e
 if [ $rc -ne 0 ]; then
   echo "ERROR: Action $ACTION failed (exit $rc)" >&2
@@ -2861,39 +2939,72 @@ LOG="$LOG_DIR/health.log"
 mkdir -p "$LOG_DIR" 2>/dev/null || true
 touch "$LOG" 2>/dev/null || true
 chmod 666 "$LOG" 2>/dev/null || true
+
+# If /data/local/tmp is not writable by Termux (some Samsung builds), use
+# Termux HOME and mirror every line to an adb-readable path. Never run a
+# blind copy loop: it can overwrite a newer run with stale content.
+MIRROR_LOG=""
 if ! (echo __log_test__ >> "$LOG") 2>/dev/null; then
-  for d in "$HOME/.adb_toolbox_genieacs"; do
-    mkdir -p "$d" 2>/dev/null || true
-    if (echo __log_test__ >> "$d/health.log") 2>/dev/null; then
-      LOG_DIR="$d"; LOG="$d/health.log"; break
+  LOG_DIR="$HOME/.adb_toolbox_genieacs"
+  LOG="$LOG_DIR/health.log"
+  mkdir -p "$LOG_DIR" 2>/dev/null || true
+  : > "$LOG" 2>/dev/null || true
+  chmod 666 "$LOG" 2>/dev/null || true
+  for m in /data/local/tmp/adb_toolbox_genieacs/health.log /sdcard/Download/adb_toolbox_genieacs/health.log; do
+    mkdir -p "$(dirname "$m")" 2>/dev/null || true
+    if (echo __mirror_test__ >> "$m") 2>/dev/null; then
+      MIRROR_LOG="$m"
+      : > "$m" 2>/dev/null || true
+      chmod 666 "$m" 2>/dev/null || true
+      break
     fi
   done
 fi
 chmod 666 "$LOG" 2>/dev/null || true
-if [ "$LOG_DIR" != "/data/local/tmp/adb_toolbox_genieacs" ]; then
-  mkdir -p /data/local/tmp/adb_toolbox_genieacs 2>/dev/null || true
-  ( while true; do cp "$LOG" /data/local/tmp/adb_toolbox_genieacs/health.log 2>/dev/null; sleep 2; done ) & _LOG_SYNC_PID=$!
-  trap 'kill $_LOG_SYNC_PID 2>/dev/null || true' EXIT
-fi
+
+termux-wake-lock >/dev/null 2>&1 || true
+trap 'termux-wake-unlock >/dev/null 2>&1 || true' EXIT
+
+log_write() {
+  printf '%s\n' "$1" >> "$LOG" 2>/dev/null || true
+  if [ -n "$MIRROR_LOG" ]; then printf '%s\n' "$1" >> "$MIRROR_LOG" 2>/dev/null || true; fi
+}
+
 emit() {
   d=$(printf '%s' "$3" | tr '\n' ' ' | tr -s ' ' 2>/dev/null)
   line="CHECK|$1|$2|$d"
   echo "$line"
-  printf '%s\n' "$line" >> "$LOG" 2>/dev/null || true
+  log_write "$line"
 }
 
-# Write each captured line to the terminal and any CHECK line to the adb-readable log.
-emit_captured() {
-  printf '%s\n' "$1" | while IFS= read -r line; do
-    [ -z "$line" ] && continue
-    echo "$line"
-    case "$line" in
-      CHECK\|*) printf '%s\n' "$line" >> "$LOG" 2>/dev/null || true ;;
-    esac
-  done
+# Run a command with a hard time limit. Uses coreutils timeout when present,
+# otherwise a small watchdog so a stuck proot login can never hang the check.
+run_bounded() {
+  secs="$1"; shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$secs" "$@"
+    return $?
+  fi
+  "$@" &
+  pid=$!
+  ( sleep "$secs"; kill -TERM "$pid" 2>/dev/null; sleep 3; kill -KILL "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+  wd=$!
+  wait "$pid"; rc=$?
+  kill "$wd" 2>/dev/null || true
+  return $rc
 }
 
-echo "=== GenieACS Health Check at $(date) ==="
+port_open() {
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 3 bash -c "echo > /dev/tcp/127.0.0.1/$1" >/dev/null 2>&1
+  else
+    (echo > /dev/tcp/127.0.0.1/$1) >/dev/null 2>&1
+  fi
+}
+
+HDR="=== GenieACS Health Check at $(date) ==="
+echo "$HDR"
+log_write "$HDR"
 
 emit termux ok "Termux shell running on $(uname -m)"
 if command -v proot-distro >/dev/null 2>&1; then emit termux_proot_distro ok "$(command -v proot-distro)"; else emit termux_proot_distro fail "proot-distro not installed (pkg install proot-distro)"; fi
@@ -2907,21 +3018,42 @@ else
   emit termux_bootstrap warn "allow-external-apps not enabled (RunCommandService may need the typed Termux fallback)"
 fi
 
-DISTRO_ROOTFS="${PREFIX:-/data/data/com.termux/files/usr}/var/lib/proot-distro/installed-rootfs/ubuntu"
-if proot-distro list 2>/dev/null | grep -qi "ubuntu.*installed" || [ -d "$DISTRO_ROOTFS" ]; then
-  emit ubuntu_distro ok "Ubuntu PRoot distro installed"
-  PROOT_OUT=$(proot-distro login ubuntu -- bash -lc '
+PD_RUNTIME="${PREFIX:-/data/data/com.termux/files/usr}/var/lib/proot-distro"
+has_ubuntu_container() {
+  if proot-distro list --quiet 2>/dev/null | grep -qx "ubuntu"; then return 0; fi
+  if [ -d "$PD_RUNTIME/containers/ubuntu/rootfs" ]; then return 0; fi
+  if [ -d "$PD_RUNTIME/installed-rootfs/ubuntu" ]; then return 0; fi
+  return 1
+}
+
+if has_ubuntu_container; then
+  emit ubuntu_distro ok "Ubuntu PRoot container present ($PD_RUNTIME)"
+
+  # Ports are shared with Termux (proot uses the host network namespace), so
+  # check them from here: they still work if an in-distro login is stuck.
+  for p in 27017 7547 7557 7567 3000; do
+    if port_open "$p"; then
+      emit "ubuntu_port_$p" ok "127.0.0.1:$p accepting connections"
+    else
+      emit "ubuntu_port_$p" fail "127.0.0.1:$p not accepting connections"
+    fi
+  done
+
+  INNER='
+BT() {
+  if command -v timeout >/dev/null 2>&1; then timeout "$@"; else shift; "$@"; fi
+}
 emit() {
   d=$(printf "%s" "$3" | tr "\n" " " | tr -s " " 2>/dev/null)
-  echo "CHECK|$1|$2|$d"
+  printf "CHECK|%s|%s|%s\n" "$1" "$2" "$d" >> "$HEALTH_LOG" 2>/dev/null || true
 }
 for b in mongod node npm; do
   if command -v "$b" >/dev/null 2>&1; then
     v=""
     case "$b" in
-      mongod) v=$(mongod --version 2>/dev/null | head -n1) ;;
-      node) v=$(node -v 2>/dev/null) ;;
-      npm) v=$(npm -v 2>/dev/null) ;;
+      mongod) v=$(BT 10 mongod --version 2>/dev/null | head -n1) ;;
+      node) v=$(BT 5 node -v 2>/dev/null) ;;
+      npm) v=$(BT 10 npm -v 2>/dev/null) ;;
     esac
     emit "ubuntu_bin_$b" ok "$(command -v "$b") ${v}"
   else
@@ -2936,10 +3068,15 @@ for s in cwmp nbi fs ui; do
     emit "ubuntu_bin_$b" fail "not found in PATH"
   fi
 done
-if command -v npm >/dev/null 2>&1 && npm ls -g genieacs --depth=0 >/dev/null 2>&1; then
-  emit ubuntu_npm_genieacs ok "$(npm ls -g genieacs --depth=0 2>/dev/null | grep genieacs | head -n1)"
+if command -v npm >/dev/null 2>&1; then
+  root=$(BT 15 npm root -g 2>/dev/null)
+  if [ -n "$root" ] && [ -d "$root/genieacs" ]; then
+    emit ubuntu_npm_genieacs ok "$root/genieacs"
+  else
+    emit ubuntu_npm_genieacs fail "genieacs not installed globally via npm"
+  fi
 else
-  emit ubuntu_npm_genieacs fail "genieacs not installed globally via npm"
+  emit ubuntu_npm_genieacs fail "npm not found in PATH"
 fi
 if command -v ps >/dev/null 2>&1; then
   if ps -eo comm= 2>/dev/null | grep -qx "mongod"; then
@@ -2957,26 +3094,19 @@ if command -v ps >/dev/null 2>&1; then
 else
   emit ubuntu_procps fail "ps not found (install procps)"
 fi
-for p in 27017 7547 7557 7567 3000; do
-  if (echo > /dev/tcp/127.0.0.1/$p) >/dev/null 2>&1; then
-    emit "ubuntu_port_$p" ok "127.0.0.1:$p accepting connections"
-  else
-    emit "ubuntu_port_$p" fail "127.0.0.1:$p not accepting connections"
-  fi
-done
 if command -v mongosh >/dev/null 2>&1; then
-  if mongosh --quiet --host 127.0.0.1 --port 27017 --eval "db.runCommand({ping:1}).ok" >/dev/null 2>&1; then
+  if BT 10 mongosh --quiet --host 127.0.0.1 --port 27017 --eval "db.runCommand({ping:1}).ok" >/dev/null 2>&1; then
     emit ubuntu_mongo_ping ok "MongoDB ping succeeded (mongosh)"
   else
     emit ubuntu_mongo_ping fail "MongoDB ping failed (mongosh)"
   fi
 elif command -v mongo >/dev/null 2>&1; then
-  if mongo --quiet --host 127.0.0.1 --port 27017 --eval "db.runCommand({ping:1}).ok" >/dev/null 2>&1; then
+  if BT 10 mongo --quiet --host 127.0.0.1 --port 27017 --eval "db.runCommand({ping:1}).ok" >/dev/null 2>&1; then
     emit ubuntu_mongo_ping ok "MongoDB ping succeeded (mongo)"
   else
     emit ubuntu_mongo_ping fail "MongoDB ping failed (mongo)"
   fi
-elif (echo > /dev/tcp/127.0.0.1/27017) >/dev/null 2>&1; then
+elif BT 3 bash -c "echo > /dev/tcp/127.0.0.1/27017" >/dev/null 2>&1; then
   emit ubuntu_mongo_ping ok "TCP 27017 open (mongo shell unavailable; ping not run)"
 else
   emit ubuntu_mongo_ping fail "MongoDB not reachable on 127.0.0.1:27017"
@@ -2984,18 +3114,29 @@ fi
 if [ -x /opt/genieacs/start.sh ]; then emit ubuntu_start_script ok "/opt/genieacs/start.sh"; else emit ubuntu_start_script fail "missing or not executable"; fi
 if [ -f /opt/genieacs/genieacs.env ]; then emit ubuntu_env_file ok "/opt/genieacs/genieacs.env"; else emit ubuntu_env_file warn "missing (services may use defaults)"; fi
 if [ -d /data/db ]; then emit ubuntu_db_dir ok "/data/db"; else emit ubuntu_db_dir fail "missing MongoDB data directory /data/db"; fi
-' 2>/dev/null)
-  if [ -z "$PROOT_OUT" ]; then
-    emit ubuntu_proot_cli fail "unable to run checks inside Ubuntu proot (login failed)"
+'
+
+  # Expose the health log to the in-distro checks, then bound the whole login
+  # so a stuck proot/lock cannot leave the check INCOMPLETE. Create the bind
+  # target in the rootfs so proot always has a real directory to mount onto.
+  ROOTFS_DIR="$PD_RUNTIME/containers/ubuntu/rootfs"
+  [ -d "$ROOTFS_DIR" ] || ROOTFS_DIR="$PD_RUNTIME/installed-rootfs/ubuntu"
+  mkdir -p "$ROOTFS_DIR/tmp/genie-health" 2>/dev/null || true
+  run_bounded 60 proot-distro login ubuntu --bind "$LOG_DIR:/tmp/genie-health" -- env HEALTH_LOG=/tmp/genie-health/health.log bash --noprofile --norc -c "$INNER" </dev/null 2>/dev/null
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
+    emit ubuntu_proot_cli ok "in-distro checks completed"
+  elif [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ] || [ "$rc" -eq 143 ]; then
+    emit ubuntu_proot_cli fail "timed out running checks inside Ubuntu (proot login >60s)"
   else
-    emit_captured "$PROOT_OUT"
+    emit ubuntu_proot_cli fail "proot login failed (exit $rc)"
   fi
 else
-  emit ubuntu_distro fail "Ubuntu PRoot distro not installed"
+  emit ubuntu_distro fail "Ubuntu PRoot container not installed"
 fi
 
 echo "HEALTH_DONE"
-printf 'HEALTH_DONE\n' >> "$LOG" 2>/dev/null || true
+log_write "HEALTH_DONE"
 """
 
 class GenieDeviceRequest(BaseModel):
@@ -3023,7 +3164,7 @@ class GenieRevertRequest(BaseModel):
     remove_termux_packages: bool = True
 
 
-def _termux_run(serial: str, script_path: str, log_name: str = "install.log", action_label: str = "") -> dict[str, Any]:
+def _termux_run(serial: str, script_path: str, log_name: str = "install.log", action_label: str = "", stage_name: str = "script.sh") -> dict[str, Any]:
     # Ensure staging/log directories exist and are accessible.
     # /data/local/tmp is adb-readable but may NOT be writable by Termux app UID on some Samsung builds.
     # /sdcard/Download is adb-readable and Termux-writable when storage permission is granted.
@@ -3068,13 +3209,16 @@ def _termux_run(serial: str, script_path: str, log_name: str = "install.log", ac
         _log(f"ERROR: {msg}")
         return {"ok": False, "method": "termux-input", "error": msg}
 
-    # Push script
+    # Push script under an action-specific name so the one-paste fallback for
+    # one action never runs a script staged by a different action.
+    remote_script = f"/data/local/tmp/adb_toolbox_genieacs/{stage_name}"
+    manual_command = f"bash {remote_script}"
     try:
-        run_adb(["push", script_path, "/data/local/tmp/adb_toolbox_genieacs/script.sh"], serial=serial, timeout=30)
-        adb_shell(serial, "chmod 755 /data/local/tmp/adb_toolbox_genieacs/script.sh", timeout=10)
+        run_adb(["push", script_path, remote_script], serial=serial, timeout=30)
+        adb_shell(serial, f"chmod 755 {remote_script}", timeout=10)
     except Exception as e:
         _log(f"ERROR: failed to stage script: {e}")
-        return {"ok": False, "method": "stage", "error": f"Failed to stage script: {e}"}
+        return {"ok": False, "method": "stage", "error": f"Failed to stage script: {e}", "manual_command": manual_command}
 
     def _log_size() -> int:
         cmd = (
@@ -3104,7 +3248,7 @@ def _termux_run(serial: str, script_path: str, log_name: str = "install.log", ac
             "-n", "com.termux/com.termux.app.RunCommandService",
             "-a", "com.termux.RUN_COMMAND",
             "--es", "com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash",
-            "--esa", "com.termux.RUN_COMMAND_ARGUMENTS", "/data/local/tmp/adb_toolbox_genieacs/script.sh",
+            "--esa", "com.termux.RUN_COMMAND_ARGUMENTS", remote_script,
             "--es", "com.termux.RUN_COMMAND_WORKDIR", "/data/data/com.termux/files/home",
             "--ez", "com.termux.RUN_COMMAND_BACKGROUND", "true",
         ], serial=serial, timeout=15)
@@ -3136,6 +3280,7 @@ def _termux_run(serial: str, script_path: str, log_name: str = "install.log", ac
             "message": f"Command dispatched{label} via Termux RunCommandService; script output detected.",
             "runcommandservice": {"code": rcs_code, "output": rcs_out[:500]},
             "script_output_detected": True,
+            "manual_command": manual_command,
         }
 
     # Method B (fallback): launch Termux and type the command.
@@ -3158,11 +3303,15 @@ def _termux_run(serial: str, script_path: str, log_name: str = "install.log", ac
             run_adb(["shell", "input", "keyevent", "KEYCODE_MOVE_END"], serial=serial, timeout=5)
         except Exception:
             pass
-        cmd_text = "bash /data/local/tmp/adb_toolbox_genieacs/script.sh".replace(" ", "%s")
+        # Detach the script so it survives Termux being backgrounded or its
+        # terminal session being recycled. The script writes to the adb-readable
+        # log, so the API does not need the terminal to stay attached.
+        typed = f"nohup bash {remote_script} >/dev/null 2>&1 &"
+        cmd_text = typed.replace(" ", "%s")
         run_adb(["shell", "input", "text", cmd_text], serial=serial, timeout=15)
         time.sleep(0.4)
         run_adb(["shell", "input", "keyevent", "66"], serial=serial, timeout=5)  # Enter
-        _log(f"=== ADB Toolbox: typed command sent{label}: bash /data/local/tmp/adb_toolbox_genieacs/script.sh ===")
+        _log(f"=== ADB Toolbox: typed command sent{label}: {typed} ===")
     except Exception as e:
         _log(f"=== ADB Toolbox: typed fallback failed{label}: {e} ===")
 
@@ -3172,6 +3321,7 @@ def _termux_run(serial: str, script_path: str, log_name: str = "install.log", ac
         "message": f"Command dispatched{label} via Termux typed fallback. Keep Termux on-screen/unlocked with the shell prompt focused.",
         "runcommandservice": {"code": rcs_code, "output": rcs_out[:500]},
         "script_output_detected": False,
+        "manual_command": manual_command,
     }
 
 def _is_valid_ipv4(value: str) -> bool:
@@ -3201,13 +3351,37 @@ def _capture_device_tweak_state(serial: str) -> dict[str, str]:
         "sync_disabled": "device_config get_sync_disabled_for_tests",
         "termux_whitelisted": "cmd deviceidle whitelist | grep -q com.termux && echo 1 || echo 0",
     }
+    current: dict[str, str] = {}
     for key, cmd in entries.items():
+        try:
+            proc = adb_shell(serial, f"{cmd} 2>/dev/null | tail -n1", timeout=10)
+            current[key] = (proc.stdout or "").strip()
+        except Exception:
+            current[key] = ""
+
+    # If provisioning is re-run while our tweaks are already active, the live
+    # values are not the phone's originals. Store the stock defaults instead so
+    # a later revert does not simply re-apply the tweaks.
+    looks_tweaked = (
+        current.get("phantom_procs") == "false"
+        and current.get("max_phantom") == "2147483647"
+        and current.get("sync_disabled") == "persistent"
+    )
+    stock_defaults = {
+        "phantom_procs": "null",
+        "max_phantom": "32",
+        "sync_disabled": "none",
+        "termux_whitelisted": "0",
+    }
+
+    for key in entries:
         path = f"{GENIE_STATE_DIR}/{key}.txt"
+        value = stock_defaults[key] if looks_tweaked else current.get(key, "")
+        safe = value.replace("'", "'\"'\"'")
         # Capture only once: re-provisioning must not overwrite the true original value.
         script = (
             f"if [ ! -f {path} ]; then "
-            f"v=$({cmd} 2>/dev/null | tail -n1); "
-            f"printf '%s\\n' \"$v\" > {path} 2>/dev/null; "
+            f"printf '%s\\n' '{safe}' > {path} 2>/dev/null; "
             f"fi; cat {path} 2>/dev/null || echo ''"
         )
         try:
@@ -3411,7 +3585,7 @@ fi
     script_file = TOOLS_DIR / "detect_public_ip.sh"
     script_file.write_text(script, encoding="utf-8", newline="\n")
     # Run through Termux so it uses the phone's network and Termux's curl/wget.
-    return _termux_run(serial, str(script_file), log_name="runtime.log", action_label="detect-public-ip")
+    return _termux_run(serial, str(script_file), log_name="runtime.log", action_label="detect-public-ip", stage_name="detect_public_ip.sh")
 
 
 @app.post("/api/genieacs/bootstrap-termux")
@@ -3447,9 +3621,14 @@ async def api_genieacs_bootstrap(payload: GenieDeviceRequest) -> dict[str, Any]:
         run_adb(["shell", "monkey", "-p", "com.termux", "-c", "android.intent.category.LAUNCHER", "1"], serial=serial, timeout=10)
         time.sleep(2.0)
         # Type a simple command (no shell metacharacters like & or > that adb input text can't handle)
-        run_adb(["shell", "input", "text", "sh%s/data/local/tmp/adb_toolbox_genieacs/bootstrap_termux.sh"], serial=serial, timeout=10)
+        run_adb(["shell", "input", "text", "bash%s/data/local/tmp/adb_toolbox_genieacs/bootstrap_termux.sh"], serial=serial, timeout=10)
         run_adb(["shell", "input", "keyevent", "66"], serial=serial, timeout=5)
-        return {"ok": True, "message": "Bootstrap command sent to Termux"}
+        return {
+            "ok": True,
+            "message": "Bootstrap command sent to Termux",
+            "method": "termux-input",
+            "manual_command": "bash /data/local/tmp/adb_toolbox_genieacs/bootstrap_termux.sh",
+        }
     return await asyncio.to_thread(_work)
 
 
@@ -3501,7 +3680,8 @@ _HEALTH_STATIC_LABELS = {
     "termux_curl": "Termux package: curl",
     "termux_wget": "Termux package: wget",
     "termux_bootstrap": "Termux allow-external-apps (RunCommandService)",
-    "ubuntu_distro": "Ubuntu PRoot distro installed",
+    "termux_runcommandservice": "Termux RunCommandService (zero-touch ADB control)",
+    "ubuntu_distro": "Ubuntu PRoot container",
     "ubuntu_npm_genieacs": "Ubuntu: GenieACS npm package",
     "ubuntu_mongo_ping": "MongoDB ping on 127.0.0.1:27017",
     "ubuntu_start_script": "Ubuntu: /opt/genieacs/start.sh",
@@ -3516,14 +3696,74 @@ def _health_label(cid: str) -> str:
     if cid in _HEALTH_STATIC_LABELS:
         return _HEALTH_STATIC_LABELS[cid]
     if cid.startswith("ubuntu_bin_"):
-        return f"Ubuntu: {cid[len('ubuntu_bin_'):]} installed"
+        return f"Ubuntu binary: {cid[len('ubuntu_bin_'):]}"
     if cid.startswith("ubuntu_run_"):
-        return f"Ubuntu: genieacs-{cid[len('ubuntu_run_'):]} running" if not cid.endswith("mongod") else "Ubuntu: mongod running"
+        return f"Ubuntu process: {cid[len('ubuntu_run_'):]}"
     if cid.startswith("ubuntu_port_"):
-        return f"Ubuntu: port {cid[len('ubuntu_port_'):]} listening"
+        return f"Ubuntu port: {cid[len('ubuntu_port_'):]}"
     if cid.startswith("adb_forward_"):
         return f"ADB tunnel tcp:{cid[len('adb_forward_'):]}"
     return cid.replace("_", " ").strip().title()
+
+
+def _pc_service_checks(serial: str) -> list[dict[str, Any]]:
+    """Best-effort service checks runnable from adb shell.
+
+    These still work if Termux cannot run the health script (for example the
+    Google Play Termux build, which has no RunCommandService and ignores
+    injected keystrokes). The in-Termux checks override these entries when
+    they do run, because they are more detailed.
+    """
+    checks: list[dict[str, Any]] = []
+    ports = (27017, 7547, 7557, 7567, 3000)
+    listening: set[int] = set()
+    try:
+        proc = adb_shell(serial, "ss -ltn 2>/dev/null || true", timeout=10)
+        for line in (proc.stdout or "").splitlines():
+            line = line.strip()
+            if not line.upper().startswith("LISTEN"):
+                continue
+            fields = line.split()
+            if len(fields) < 4:
+                continue
+            local = fields[3]
+            if ":" not in local:
+                continue
+            try:
+                listening.add(int(local.rsplit(":", 1)[1]))
+            except ValueError:
+                pass
+    except Exception:
+        pass
+    for port in ports:
+        present = port in listening
+        checks.append({
+            "id": f"ubuntu_port_{port}",
+            "label": _health_label(f"ubuntu_port_{port}"),
+            "status": "ok" if present else "fail",
+            "detail": f"127.0.0.1:{port} accepting connections" if present else f"127.0.0.1:{port} not accepting connections (checked via adb)",
+        })
+
+    ps_text = ""
+    try:
+        proc = adb_shell(serial, "ps -A -o NAME,ARGS 2>/dev/null || ps -A 2>/dev/null || true", timeout=10)
+        ps_text = proc.stdout or ""
+    except Exception:
+        pass
+    process_present = {
+        "mongod": any("mongod" in ln for ln in ps_text.splitlines()),
+        **{svc: any(f"genieacs-{svc}" in ln for ln in ps_text.splitlines()) for svc in ("cwmp", "nbi", "fs", "ui")},
+    }
+    for name, present in process_present.items():
+        cid = "ubuntu_run_mongod" if name == "mongod" else f"ubuntu_run_{name}"
+        label_name = "mongod" if name == "mongod" else f"genieacs-{name}"
+        checks.append({
+            "id": cid,
+            "label": _health_label(cid),
+            "status": "ok" if present else "fail",
+            "detail": f"{label_name} process running" if present else f"{label_name} process not running (checked via adb)",
+        })
+    return checks
 
 
 def _pc_forward_checks(serial: str) -> list[dict[str, Any]]:
@@ -3544,94 +3784,158 @@ def _pc_forward_checks(serial: str) -> list[dict[str, Any]]:
     return checks
 
 
+_genie_health_lock = threading.Lock()
+
+
 @app.post("/api/genieacs/health")
 async def api_genieacs_health(payload: GenieDeviceRequest) -> dict[str, Any]:
     serial = _need_device(payload.serial)
 
     def _work() -> dict[str, Any]:
-        checks = _pc_forward_checks(serial)
+        if not _genie_health_lock.acquire(blocking=False):
+            return {
+                "ok": False,
+                "complete": False,
+                "status": "incomplete",
+                "serial": serial,
+                "summary": {"total": 0, "ok": 0, "warn": 0, "fail": 0, "skip": 0},
+                "checks": [],
+                "message": "A health check is already running. Wait for it to finish, then retry.",
+                "dispatch": {"method": "busy"},
+            }
         try:
-            adb_shell(
-                serial,
-                "mkdir -p /data/local/tmp/adb_toolbox_genieacs && chmod 777 /data/local/tmp/adb_toolbox_genieacs; "
-                ": > /data/local/tmp/adb_toolbox_genieacs/health.log 2>/dev/null || true; "
-                "chmod 666 /data/local/tmp/adb_toolbox_genieacs/health.log 2>/dev/null || true",
-                timeout=10,
-            )
-        except Exception:
-            pass
+            return _health_work(serial)
+        finally:
+            _genie_health_lock.release()
 
-        TOOLS_DIR.mkdir(parents=True, exist_ok=True)
-        script_file = TOOLS_DIR / "health_genieacs.sh"
-        script_file.write_text(HEALTH_GENIEACS_SH, encoding="utf-8", newline="\n")
-        res = _termux_run(serial, str(script_file), log_name="health.log", action_label="health")
+    return await asyncio.to_thread(_work)
 
-        text = ""
-        complete = False
-        if res.get("ok", True):
-            deadline = time.time() + 90
-            while time.time() < deadline:
-                text = _read_log_text(serial, "health.log")
+
+def _health_work(serial: str) -> dict[str, Any]:
+    checks = _pc_forward_checks(serial)
+    checks += _pc_service_checks(serial)
+    try:
+        adb_shell(
+            serial,
+            "mkdir -p /data/local/tmp/adb_toolbox_genieacs && chmod 777 /data/local/tmp/adb_toolbox_genieacs; "
+            ": > /data/local/tmp/adb_toolbox_genieacs/health.log 2>/dev/null || true; "
+            "chmod 666 /data/local/tmp/adb_toolbox_genieacs/health.log 2>/dev/null || true",
+            timeout=10,
+        )
+    except Exception:
+        pass
+
+    TOOLS_DIR.mkdir(parents=True, exist_ok=True)
+    script_file = TOOLS_DIR / "health_genieacs.sh"
+    script_file.write_text(HEALTH_GENIEACS_SH, encoding="utf-8", newline="\n")
+    res = _termux_run(serial, str(script_file), log_name="health.log", action_label="health", stage_name="health.sh")
+
+    rcs_output = ((res.get("runcommandservice") or {}).get("output") or "").lower()
+    rcs_missing = any(
+        marker in rcs_output
+        for marker in ("not found", "no service started", "does not exist", "unable to start")
+    )
+    if res.get("method") == "runcommandservice" and not rcs_missing:
+        checks.append({
+            "id": "termux_runcommandservice",
+            "label": _health_label("termux_runcommandservice"),
+            "status": "ok",
+            "detail": "RunCommandService dispatched the health script.",
+        })
+    elif rcs_missing:
+        checks.append({
+            "id": "termux_runcommandservice",
+            "label": _health_label("termux_runcommandservice"),
+            "status": "fail",
+            "detail": "Not available in this Termux build (Google Play build). Install Termux from F-Droid or GitHub for zero-touch WebGUI control.",
+        })
+
+    text = ""
+    complete = False
+    header = "=== GenieACS Health Check at"
+    if res.get("ok", True):
+        started_at = time.time()
+        header_seen = False
+        # If the script never starts, do not make the user wait the full 90s.
+        # The Google Play Termux build cannot be driven over ADB, so the
+        # PC-side checks are already the complete answer in that case.
+        deadline = started_at + (90 if res.get("method") != "termux-input" or not rcs_missing else 18)
+        while time.time() < deadline:
+            raw = _read_log_text(serial, "health.log")
+            # Ignore stale CHECK/HEALTH_DONE lines from earlier runs; only
+            # parse the block written by the current run's header.
+            idx = raw.rfind(header)
+            if idx >= 0:
+                text = raw[idx:]
+                if not header_seen:
+                    header_seen = True
+                    deadline = max(deadline, time.time() + 90)
                 if "HEALTH_DONE" in text:
                     complete = True
                     break
-                time.sleep(1.5)
+            time.sleep(1.5)
 
-        parsed: list[dict[str, Any]] = []
-        for line in text.splitlines():
-            line = line.strip()
-            if not line.startswith("CHECK|"):
-                continue
-            parts = line.split("|", 3)
-            if len(parts) < 4:
-                continue
-            cid = parts[1].strip()
-            cstatus = parts[2].strip().lower()
-            detail = parts[3].strip()
-            if cstatus not in {"ok", "warn", "fail", "skip"}:
-                cstatus = "warn"
-            parsed.append({"id": cid, "label": _health_label(cid), "status": cstatus, "detail": detail})
+    parsed: list[dict[str, Any]] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("CHECK|"):
+            continue
+        parts = line.split("|", 3)
+        if len(parts) < 4:
+            continue
+        cid = parts[1].strip()
+        cstatus = parts[2].strip().lower()
+        detail = parts[3].strip()
+        if cstatus not in {"ok", "warn", "fail", "skip"}:
+            cstatus = "warn"
+        parsed.append({"id": cid, "label": _health_label(cid), "status": cstatus, "detail": detail})
 
-        merged = {c["id"]: c for c in checks}
-        for c in parsed:
-            merged[c["id"]] = c
-        checks = list(merged.values())
-        summary = {
-            "total": len(checks),
-            "ok": sum(1 for c in checks if c["status"] == "ok"),
-            "warn": sum(1 for c in checks if c["status"] == "warn"),
-            "fail": sum(1 for c in checks if c["status"] == "fail"),
-            "skip": sum(1 for c in checks if c["status"] == "skip"),
-        }
+    merged = {c["id"]: c for c in checks}
+    for c in parsed:
+        merged[c["id"]] = c
+    checks = list(merged.values())
+    summary = {
+        "total": len(checks),
+        "ok": sum(1 for c in checks if c["status"] == "ok"),
+        "warn": sum(1 for c in checks if c["status"] == "warn"),
+        "fail": sum(1 for c in checks if c["status"] == "fail"),
+        "skip": sum(1 for c in checks if c["status"] == "skip"),
+    }
 
-        if not complete:
-            status = "incomplete"
-            message = "Health check did not finish. Keep Termux visible and unlocked with the shell prompt focused, then retry."
-            if not res.get("ok", True):
-                message = res.get("error") or message
-        elif summary["fail"]:
-            status = "fail"
-            message = f"{summary['fail']} check(s) failed. See the checklist below."
-        elif summary["warn"]:
-            status = "warn"
-            message = f"Required services passed, with {summary['warn']} warning(s)."
+    if not complete:
+        status = "incomplete"
+        if rcs_missing:
+            message = (
+                "This Termux build cannot be driven over ADB (it has no RunCommandService; "
+                "the Google Play build). PC-side port/process checks are shown below. "
+                "Paste the copyable Termux command into Termux for the full in-Termux check, "
+                "or install Termux from F-Droid/GitHub for zero-touch WebGUI control."
+            )
         else:
-            status = "ok"
-            message = "All dependencies and services are installed and running correctly."
+            message = "Health check did not finish. Keep Termux visible and unlocked with the shell prompt focused, then retry."
+        if not res.get("ok", True):
+            message = res.get("error") or message
+    elif summary["fail"]:
+        status = "fail"
+        message = f"{summary['fail']} check(s) failed. See the checklist below."
+    elif summary["warn"]:
+        status = "warn"
+        message = f"Required services passed, with {summary['warn']} warning(s)."
+    else:
+        status = "ok"
+        message = "All dependencies and services are installed and running correctly."
 
-        return {
-            "ok": complete and summary["fail"] == 0,
-            "complete": complete,
-            "status": status,
-            "serial": serial,
-            "summary": summary,
-            "checks": checks,
-            "message": message,
-            "log_tail": "\n".join(text.splitlines()[-120:]),
-            "dispatch": res,
-        }
-
-    return await asyncio.to_thread(_work)
+    return {
+        "ok": complete and summary["fail"] == 0,
+        "complete": complete,
+        "status": status,
+        "serial": serial,
+        "summary": summary,
+        "checks": checks,
+        "message": message,
+        "log_tail": "\n".join(text.splitlines()[-120:]),
+        "dispatch": res,
+    }
 
 
 @app.post("/api/genieacs/set-public-ip")
@@ -3669,7 +3973,7 @@ async def api_genieacs_provision(payload: GenieDeviceRequest) -> dict[str, Any]:
         script_file = TOOLS_DIR / "install_genieacs.sh"
         script_file.write_text(INSTALL_GENIEACS_SH, encoding="utf-8", newline="\n")
         
-        res = _termux_run(serial, str(script_file), log_name="install.log", action_label="install")
+        res = _termux_run(serial, str(script_file), log_name="install.log", action_label="install", stage_name="install.sh")
 
         for port in ("3000", "7547", "7557", "7567"):
             try:
@@ -3693,7 +3997,7 @@ async def api_genieacs_service(payload: GenieServiceRequest) -> dict[str, Any]:
         script_file = TOOLS_DIR / "control_genieacs.sh"
         full_control = CONTROL_GENIEACS_SH.replace('"$1"', f"'{action}'")
         script_file.write_text(full_control, encoding="utf-8", newline="\n")
-        res = _termux_run(serial, str(script_file), log_name="runtime.log", action_label=action)
+        res = _termux_run(serial, str(script_file), log_name="runtime.log", action_label=action, stage_name="control.sh")
         if not res.get("ok", True):
             return {"ok": False, "error": res.get("error", "Failed to start Termux command"), "details": res}
         return {"ok": True, "message": f"Service {action} command dispatched to Termux.", "result": res}
@@ -3751,6 +4055,17 @@ def _build_revert_script(req: GenieRevertRequest) -> str:
             "  proot-distro login ubuntu -- bash -lc 'if [ -x /opt/genieacs/stop.sh ]; then /opt/genieacs/stop.sh; else pkill -f genieacs-; pkill -x mongod; fi' 2>/dev/null || true",
             'fi',
             'pkill -f "genieacs-" 2>/dev/null || true',
+            '# Kill the persistent proot keeper so proot-distro remove does not block on its lock.',
+            'KEEPER_PID_FILE="$LOG_DIR/genieacs-session.pid"',
+            'if [ -f "$KEEPER_PID_FILE" ]; then',
+            '  keeper_pid=$(cat "$KEEPER_PID_FILE" 2>/dev/null || true)',
+            '  if [ -n "$keeper_pid" ]; then',
+            '    kill "$keeper_pid" 2>/dev/null || true',
+            '    sleep 1',
+            '    kill -9 "$keeper_pid" 2>/dev/null || true',
+            '  fi',
+            '  rm -f "$KEEPER_PID_FILE" 2>/dev/null || true',
+            'fi',
         ]
     else:
         lines += ['echo "[1/6] Skipping service stop."']
@@ -3859,13 +4174,20 @@ def _restore_device_tweaks(serial: str) -> tuple[str, list[str]]:
     have_state = any([phantom, max_phantom, sync_disabled, whitelisted])
 
     applied: list[str] = []
-    if not have_state:
-        # State is missing (e.g. installed before state tracking was added): best effort.
+    tweaked_profile = (
+        phantom == "false"
+        and max_phantom == "2147483647"
+        and sync_disabled == "persistent"
+    )
+    if not have_state or tweaked_profile:
+        # State is missing, or it was captured after our tweaks were applied
+        # (older installer). Restore stock defaults rather than the tweaks.
         adb_shell(serial, "cmd deviceidle whitelist -com.termux", timeout=10)
-        adb_shell(serial, "settings put global settings_enable_monitor_phantom_procs 1", timeout=10)
+        adb_shell(serial, "settings delete global settings_enable_monitor_phantom_procs", timeout=10)
         adb_shell(serial, "device_config put activity_manager max_phantom_processes 32", timeout=10)
         adb_shell(serial, "device_config set_sync_disabled_for_tests none", timeout=10)
-        return "ok (best-effort defaults; original state snapshot was missing)", applied
+        reason = "snapshot contained ADB Toolbox tweaks" if tweaked_profile else "original state snapshot was missing"
+        return f"ok (best-effort stock defaults; {reason})", applied
 
     if whitelisted == "0":
         adb_shell(serial, "cmd deviceidle whitelist -com.termux", timeout=10)
@@ -3942,24 +4264,38 @@ async def api_genieacs_revert(payload: GenieRevertRequest) -> dict[str, Any]:
             script = _build_revert_script(payload)
             script_file = TOOLS_DIR / "revert_genieacs.sh"
             script_file.write_text(script, encoding="utf-8", newline="\n")
-            res = _termux_run(serial, str(script_file), log_name="revert.log", action_label="revert")
+            res = _termux_run(serial, str(script_file), log_name="revert.log", action_label="revert", stage_name="revert.sh")
             result["steps"]["termux_revert"] = res
             if not res.get("ok", True):
                 result["ok"] = False
                 result["error"] = res.get("error", "Failed to start Termux revert command")
             else:
-                deadline = time.time() + 180
+                started_at = time.time()
+                deadline = started_at + 180
                 text = ""
+                started_marker = "=== ADB Toolbox Full Revert Started at"
+                run_started = res.get("method") != "termux-input"
+                unattended_bail = started_at + 18
                 while time.time() < deadline:
                     text = _read_log_text(serial, "revert.log")
+                    if started_marker in text:
+                        run_started = True
                     if "REVERT_DONE" in text:
                         completed = True
+                        break
+                    if not run_started and time.time() >= unattended_bail:
                         break
                     time.sleep(2.0)
                 result["log_tail"] = "\n".join(text.splitlines()[-200:])
                 if not completed:
                     result["ok"] = False
-                    result["error"] = "Termux revert did not finish. Keep Termux visible/unlocked and retry."
+                    if not run_started and res.get("manual_command"):
+                        result["error"] = (
+                            "Termux could not be driven over ADB. Paste this command in Termux to finish the revert: "
+                            + res["manual_command"]
+                        )
+                    else:
+                        result["error"] = "Termux revert did not finish. Keep Termux visible/unlocked and retry."
                     result["warnings"].append(result["error"])
         else:
             completed = True
