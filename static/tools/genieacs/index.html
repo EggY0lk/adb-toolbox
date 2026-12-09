@@ -134,26 +134,40 @@
       </section>
     </div>
 
+    <!-- Dependency & Service Health -->
+    <section class="card p-4 sm:p-5 space-y-4 border-emerald-500/20">
+      <div class="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <div class="eyebrow">04 · Health Check</div>
+          <h2 class="text-sm font-semibold text-white">Dependencies &amp; Running Services</h2>
+          <p class="text-[11px] text-slate-400 mt-0.5">Checks Termux packages, Ubuntu PRoot, MongoDB, GenieACS binaries, processes, listening ports, and ADB tunnels.</p>
+        </div>
+        <button id="btn-health" class="btn btn-secondary text-xs" type="button">🩺 Check Health</button>
+      </div>
+      <div id="health-summary" class="text-[11px] text-slate-400 bg-black/30 p-2 rounded border border-white/5">Run a health check to verify every dependency and service.</div>
+      <div id="health-results" class="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px] hidden"></div>
+    </section>
+
     <!-- Revert / Uninstall -->
     <section class="card p-4 sm:p-5 space-y-4 border-amber-500/30">
       <div class="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <div class="eyebrow">04 · Revert / Uninstall</div>
-          <h2 class="text-sm font-semibold text-white">Remove GenieACS / Bootstrap Changes</h2>
-          <p class="text-[11px] text-slate-400 mt-0.5">Use this to undo the 1-click provision or bootstrap changes on the selected device. Termux-side steps require Termux to be visible/unlocked.</p>
+          <div class="eyebrow">05 · Revert / Uninstall</div>
+          <h2 class="text-sm font-semibold text-white">Full Revert to Original State</h2>
+          <p class="text-[11px] text-slate-400 mt-0.5">Removes everything 1-Click Provision installed: Ubuntu PRoot (apt/npm/MongoDB/GenieACS), installer-added Termux packages, bootstrap changes, device tweaks, ADB tunnels, cached IP, logs and state. Termux-side steps require Termux visible/unlocked.</p>
         </div>
         <div class="flex gap-2">
           <button id="btn-revert-log" class="btn btn-secondary text-xs" type="button">View Revert Log</button>
-          <button id="btn-revert" class="btn btn-danger text-xs" type="button">Revert Selected</button>
+          <button id="btn-revert" class="btn btn-danger text-xs" type="button">Revert Everything</button>
         </div>
       </div>
       <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px] text-slate-300">
-        <label class="flex items-start gap-2"><input id="rv-stop" type="checkbox" class="mt-0.5" checked><span><span class="text-slate-100 font-medium">Stop GenieACS services</span><br><span class="text-slate-500">Stops running genieacs-* processes (best effort).</span></span></label>
-        <label class="flex items-start gap-2"><input id="rv-forwards" type="checkbox" class="mt-0.5" checked><span><span class="text-slate-100 font-medium">Remove ADB forwards</span><br><span class="text-slate-500">Removes tcp:3000/7547/7557 forwards on this PC.</span></span></label>
-        <label class="flex items-start gap-2"><input id="rv-uninstall" type="checkbox" class="mt-0.5"><span><span class="text-slate-100 font-medium">Uninstall GenieACS from Termux</span><br><span class="text-slate-500">Removes the install created by 1-click provision.</span></span></label>
-        <label class="flex items-start gap-2"><input id="rv-bootstrap" type="checkbox" class="mt-0.5"><span><span class="text-slate-100 font-medium">Revert Termux bootstrap</span><br><span class="text-slate-500">Removes <code>allow-external-apps=true</code> from <code>~/.termux/termux.properties</code>.</span></span></label>
-        <label class="flex items-start gap-2"><input id="rv-staged" type="checkbox" class="mt-0.5"><span><span class="text-slate-100 font-medium">Remove staged temp files</span><br><span class="text-slate-500">Deletes <code>/data/local/tmp/adb_toolbox_genieacs</code> (logs/scripts). Skipped if a Termux revert is still running.</span></span></label>
-        <label class="flex items-start gap-2"><input id="rv-tweaks" type="checkbox" class="mt-0.5"><span><span class="text-slate-100 font-medium">Revert device tweaks (best effort)</span><br><span class="text-slate-500">Undo whitelist/phantom-process changes using common defaults (may differ by OEM).</span></span></label>
+        <label class="flex items-start gap-2"><input id="rv-stop" type="checkbox" class="mt-0.5" checked><span><span class="text-slate-100 font-medium">Stop GenieACS services</span><br><span class="text-slate-500">Stops running genieacs-* and mongod processes.</span></span></label>
+        <label class="flex items-start gap-2"><input id="rv-forwards" type="checkbox" class="mt-0.5" checked><span><span class="text-slate-100 font-medium">Remove ADB tunnels</span><br><span class="text-slate-500">Removes tcp:3000/7547/7557/7567 forwards on this PC.</span></span></label>
+        <label class="flex items-start gap-2"><input id="rv-uninstall" type="checkbox" class="mt-0.5" checked><span><span class="text-slate-100 font-medium">Uninstall GenieACS from Termux</span><br><span class="text-slate-500">Removes the Ubuntu PRoot distro (or the app only, depending on mode).</span></span></label>
+        <label class="flex items-start gap-2"><input id="rv-bootstrap" type="checkbox" class="mt-0.5" checked><span><span class="text-slate-100 font-medium">Revert Termux bootstrap</span><br><span class="text-slate-500">Restores <code>~/.termux/termux.properties</code> to its pre-bootstrap state.</span></span></label>
+        <label class="flex items-start gap-2"><input id="rv-staged" type="checkbox" class="mt-0.5" checked><span><span class="text-slate-100 font-medium">Remove staged temp files, logs and state</span><br><span class="text-slate-500">Deletes stage/log/state dirs on the phone and generated helper scripts on this PC.</span></span></label>
+        <label class="flex items-start gap-2"><input id="rv-tweaks" type="checkbox" class="mt-0.5" checked><span><span class="text-slate-100 font-medium">Restore device settings to original values</span><br><span class="text-slate-500">Uses the values captured before provisioning (falls back to common defaults).</span></span></label>
       </div>
       <div class="flex flex-wrap items-center gap-3 text-[11px]">
         <label class="text-slate-400">Uninstall mode</label>
@@ -161,16 +175,16 @@
           <option value="proot">Remove Ubuntu proot distro (clean, removes distro data)</option>
           <option value="app">Remove GenieACS app only (keep Ubuntu proot)</option>
         </select>
-        <label class="flex items-center gap-2 text-slate-400"><input id="rv-pkgs" type="checkbox" class="mt-0.5"><span>Also remove Termux packages (proot-distro/proot/nodejs-lts)</span></label>
+        <label class="flex items-center gap-2 text-slate-400"><input id="rv-pkgs" type="checkbox" class="mt-0.5" checked><span>Remove Termux packages added by the installer (only newly-added packages)</span></label>
       </div>
-      <p class="text-[10px] text-amber-300/80">Destructive options require confirmation. "Remove Ubuntu proot distro" deletes the Ubuntu proot environment and GenieACS data inside it.</p>
+      <p class="text-[10px] text-amber-300/80">Destructive action: confirmation is required. "Remove Ubuntu proot distro" deletes the Ubuntu PRoot environment and all GenieACS/MongoDB data inside it. If Termux is locked, the phone-side cleanup cannot run and logs are kept for retry.</p>
     </section>
 
     <!-- Connected CPEs (TR-069) -->
     <section class="card p-4 sm:p-5 space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <div class="eyebrow">04 · CPE Management</div>
+          <div class="eyebrow">06 · CPE Management</div>
           <h2 class="text-sm font-semibold text-white">Connected Routers &amp; ONTs (TR-069)</h2>
           <p class="text-[11px] text-slate-400 mt-0.5">Point any router's TR-069 ACS URL to the Samsung ACS URL above to manage it here.</p>
         </div>
@@ -435,6 +449,8 @@
       });
 
       $('btn-revert').addEventListener('click', async () => {
+        const btn = $('btn-revert');
+        selectedSerial = $('device-select').value || selectedSerial;
         if (!selectedSerial) { showToast('Select a device first', 2000); return; }
         const payload = {
           serial: selectedSerial,
@@ -450,40 +466,58 @@
         const selectedCount = Object.entries(payload).filter(([k,v]) => typeof v === 'boolean' && v).length;
         if (selectedCount === 0) { showToast('Select at least one revert option.', 2500); return; }
 
-        let msg = 'Revert selected GenieACS/Termux changes on ' + selectedSerial + '?';
-        if (payload.uninstall_genieacs && payload.uninstall_mode === 'proot') msg += '\n\nThis will REMOVE the Ubuntu proot distro (GenieACS data inside it).';
-        if (payload.revert_device_tweaks) msg += '\n\nDevice tweak revert is best-effort (common defaults).';
+        let msg = 'FULL REVERT on ' + selectedSerial + '?\n\nThis removes everything the installer added.';
+        if (payload.uninstall_genieacs && payload.uninstall_mode === 'proot') msg += '\n\nREMOVES the Ubuntu PRoot distro and all GenieACS/MongoDB data inside it.';
+        if (payload.remove_termux_packages) msg += '\n\nRemoves Termux packages that were NOT installed before provisioning.';
+        if (payload.revert_device_tweaks) msg += '\n\nRestores captured device settings (best effort if no snapshot exists).';
         if (payload.stop_services || payload.uninstall_genieacs || payload.revert_bootstrap || payload.remove_termux_packages) {
-          msg += '\n\nKeep Termux visible/unlocked for Termux-side steps.';
+          msg += '\n\nKeep Termux visible/unlocked; phone-side cleanup can take up to 3 minutes.';
         }
         if (!confirm(msg)) return;
 
-        showToast('Starting revert…', 4000);
+        btn.disabled = true;
+        const oldLabel = btn.textContent;
+        btn.textContent = '⏳ Reverting…';
+        showToast('Starting full revert. This can take up to 3 minutes…', 8000);
         activeLogType = 'revert';
         $('log-type-revert').className = 'px-3 py-1 bg-blue-600 text-white rounded-r';
         $('log-type-install').className = 'px-3 py-1 bg-slate-800 text-slate-300 rounded-l';
         $('log-type-runtime').className = 'px-3 py-1 bg-slate-800 text-slate-300';
-        $('terminal').textContent = 'Starting revert...\n';
+        $('terminal').textContent = 'Starting full revert...\n';
         connectLogStream();
 
-        const { ok, data } = await api('/api/genieacs/revert', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        });
-        if (ok) {
-          showToast(data.message || 'Revert started/completed.', 5000);
-          if (data.warnings && data.warnings.length) {
+        try {
+          const { ok, data } = await api('/api/genieacs/revert', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+          const tail = data && data.log_tail ? data.log_tail : '';
+          if (data && data.ok !== false && ok) {
+            if (tail) $('terminal').textContent = tail + '\n';
+            $('terminal').textContent += '\n=== REVERT COMPLETE ===\n' + (data.message || '') + '\n';
+            showToast(data.message || 'Full revert completed.', 7000);
+            await refreshStatus();
+          } else {
+            if (tail) $('terminal').textContent = tail + '\n';
+            const why = (data && (data.error || data.detail || data.message)) || 'unknown error';
+            $('terminal').textContent += '\n=== REVERT INCOMPLETE ===\n' + why + '\n';
+            showToast('Revert incomplete: ' + why, 8000);
+          }
+          if (data && data.warnings && data.warnings.length) {
             $('terminal').textContent += '\n[Warnings]\n- ' + data.warnings.join('\n- ') + '\n';
           }
-        } else {
-          showToast('Revert failed: ' + (data.error || data.detail || 'unknown'), 5000);
+        } catch (e) {
+          showToast('Revert error: ' + (e && e.message ? e.message : e), 7000);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = oldLabel;
         }
       });
 
       $('btn-forward-toggle').addEventListener('click', async () => {
         if (!selectedSerial) { showToast('Select a device first', 2000); return; }
-        showToast('Setting up ADB port forwards (3000, 7547, 7557)…');
+        showToast('Setting up ADB port forwards (3000, 7547, 7557, 7567)…');
         const { ok, data } = await api('/api/genieacs/forward', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -512,6 +546,71 @@
           `;
         } else {
           $('net-check-result').textContent = 'Network check failed.';
+        }
+      });
+
+      function esc(s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+      }
+
+      function healthMeta(status) {
+        if (status === 'ok') return { label: 'PASS', cls: 'text-emerald-400' };
+        if (status === 'warn') return { label: 'WARN', cls: 'text-amber-300' };
+        if (status === 'skip') return { label: 'SKIP', cls: 'text-slate-400' };
+        return { label: 'FAIL', cls: 'text-rose-400' };
+      }
+
+      function renderHealth(data) {
+        const results = $('health-results');
+        const summary = $('health-summary');
+        const s = data.summary || {};
+        const overall = data.status || (data.ok ? 'ok' : 'fail');
+        const color = overall === 'ok' ? 'text-emerald-400' : overall === 'warn' ? 'text-amber-300' : overall === 'incomplete' ? 'text-amber-300' : 'text-rose-400';
+        const label = overall === 'ok' ? 'HEALTHY' : overall === 'warn' ? 'HEALTHY WITH WARNINGS' : overall === 'incomplete' ? 'INCOMPLETE' : 'PROBLEMS FOUND';
+        summary.innerHTML = `<b class="${color}">${label}</b> — ${s.ok || 0}/${s.total || 0} passed, ${s.warn || 0} warning(s), ${s.fail || 0} failed.<br><span class="text-slate-500">${esc(data.message || '')}</span>`;
+        results.innerHTML = (data.checks || []).map(c => {
+          const m = healthMeta(c.status);
+          return `<div class="flex items-start justify-between gap-3 rounded border border-white/5 bg-black/20 px-3 py-2">
+            <div class="min-w-0">
+              <div class="text-slate-200">${esc(c.label || c.id)}</div>
+              <div class="text-[10px] text-slate-500 break-all">${esc(c.detail || '')}</div>
+            </div>
+            <span class="${m.cls} font-semibold whitespace-nowrap">${m.label}</span>
+          </div>`;
+        }).join('');
+        results.classList.remove('hidden');
+      }
+
+      $('btn-health').addEventListener('click', async () => {
+        const btn = $('btn-health');
+        selectedSerial = $('device-select').value || selectedSerial;
+        if (!selectedSerial) { showToast('Select a device first', 2000); return; }
+        btn.disabled = true;
+        btn.textContent = '⏳ Checking…';
+        $('health-summary').innerHTML = 'Running dependency and service checks… keep Termux visible/unlocked.';
+        $('health-results').classList.add('hidden');
+        try {
+          const { ok, data } = await api('/api/genieacs/health', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ serial: selectedSerial })
+          });
+          if (!ok || !data) {
+            $('health-summary').textContent = 'Health check request failed: ' + ((data && (data.error || data.detail)) || 'unknown');
+            showToast('Health check request failed', 5000);
+            return;
+          }
+          renderHealth(data);
+          if (data.status === 'ok') showToast('All dependencies and services are healthy.', 5000);
+          else if (data.status === 'warn') showToast('Healthy with warnings — see checklist.', 6000);
+          else if (data.status === 'incomplete') showToast(data.message || 'Health check incomplete; keep Termux visible and retry.', 7000);
+          else showToast(data.message || 'Health check found problems.', 7000);
+        } catch (e) {
+          $('health-summary').textContent = 'Health check error: ' + (e && e.message ? e.message : e);
+          showToast('Health check error', 5000);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = '🩺 Check Health';
         }
       });
 

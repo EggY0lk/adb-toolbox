@@ -2581,7 +2581,21 @@ set -u
 echo "=== GenieACS Script Execution Initialized ==="
 echo "Log file: $LOG"
 echo "Device: $(uname -a 2>/dev/null || echo unknown)"
+
+# --- Snapshot original state so Revert can remove exactly what this installer added ---
+STATE_DIR="$HOME/.adb_toolbox_genieacs/state"
+mkdir -p "$STATE_DIR" 2>/dev/null || true
+echo '1' > "$STATE_DIR/install_marker" 2>/dev/null || true
+if [ ! -s "$STATE_DIR/termux_packages_before.txt" ]; then
+  dpkg-query -W -f='${Package}\n' 2>/dev/null | sort -u > "$STATE_DIR/termux_packages_before.txt" || true
+  echo "Recorded original Termux package list: $STATE_DIR/termux_packages_before.txt"
+fi
+
 pkg update -y && pkg install -y proot-distro curl wget git proot nodejs-lts ca-certificates openssl-tool
+dpkg-query -W -f='${Package}\n' 2>/dev/null | sort -u > "$STATE_DIR/termux_packages_after.txt" || true
+if [ -s "$STATE_DIR/termux_packages_before.txt" ]; then
+  comm -13 "$STATE_DIR/termux_packages_before.txt" "$STATE_DIR/termux_packages_after.txt" > "$STATE_DIR/termux_packages_added.txt" 2>/dev/null || true
+fi
 
 # Setup Ubuntu ARM64 container if not installed
 if ! proot-distro list 2>/dev/null | grep -q "ubuntu.*installed"; then
@@ -2840,6 +2854,150 @@ fi
 echo "=== Action $ACTION finished successfully ==="
 """
 
+HEALTH_GENIEACS_SH = r"""#!/data/data/com.termux/files/usr/bin/bash
+export PATH=$PREFIX/bin:$PATH
+LOG_DIR=/data/local/tmp/adb_toolbox_genieacs
+LOG="$LOG_DIR/health.log"
+mkdir -p "$LOG_DIR" 2>/dev/null || true
+touch "$LOG" 2>/dev/null || true
+chmod 666 "$LOG" 2>/dev/null || true
+if ! (echo __log_test__ >> "$LOG") 2>/dev/null; then
+  for d in "$HOME/.adb_toolbox_genieacs"; do
+    mkdir -p "$d" 2>/dev/null || true
+    if (echo __log_test__ >> "$d/health.log") 2>/dev/null; then
+      LOG_DIR="$d"; LOG="$d/health.log"; break
+    fi
+  done
+fi
+chmod 666 "$LOG" 2>/dev/null || true
+if [ "$LOG_DIR" != "/data/local/tmp/adb_toolbox_genieacs" ]; then
+  mkdir -p /data/local/tmp/adb_toolbox_genieacs 2>/dev/null || true
+  ( while true; do cp "$LOG" /data/local/tmp/adb_toolbox_genieacs/health.log 2>/dev/null; sleep 2; done ) & _LOG_SYNC_PID=$!
+  trap 'kill $_LOG_SYNC_PID 2>/dev/null || true' EXIT
+fi
+emit() {
+  d=$(printf '%s' "$3" | tr '\n' ' ' | tr -s ' ' 2>/dev/null)
+  line="CHECK|$1|$2|$d"
+  echo "$line"
+  printf '%s\n' "$line" >> "$LOG" 2>/dev/null || true
+}
+
+# Write each captured line to the terminal and any CHECK line to the adb-readable log.
+emit_captured() {
+  printf '%s\n' "$1" | while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    echo "$line"
+    case "$line" in
+      CHECK\|*) printf '%s\n' "$line" >> "$LOG" 2>/dev/null || true ;;
+    esac
+  done
+}
+
+echo "=== GenieACS Health Check at $(date) ==="
+
+emit termux ok "Termux shell running on $(uname -m)"
+if command -v proot-distro >/dev/null 2>&1; then emit termux_proot_distro ok "$(command -v proot-distro)"; else emit termux_proot_distro fail "proot-distro not installed (pkg install proot-distro)"; fi
+if command -v proot >/dev/null 2>&1; then emit termux_proot ok "$(command -v proot)"; else emit termux_proot fail "proot not installed (pkg install proot)"; fi
+if command -v node >/dev/null 2>&1; then emit termux_node ok "$(node -v 2>/dev/null)"; else emit termux_node warn "node not found in Termux (only needed during install)"; fi
+if command -v curl >/dev/null 2>&1; then emit termux_curl ok "$(command -v curl)"; else emit termux_curl warn "curl not found in Termux (needed for install/public IP detection)"; fi
+if command -v wget >/dev/null 2>&1; then emit termux_wget ok "$(command -v wget)"; else emit termux_wget warn "wget not found in Termux (needed during install)"; fi
+if [ -f "$HOME/.termux/termux.properties" ] && grep -qx "allow-external-apps=true" "$HOME/.termux/termux.properties" 2>/dev/null; then
+  emit termux_bootstrap ok "allow-external-apps=true"
+else
+  emit termux_bootstrap warn "allow-external-apps not enabled (RunCommandService may need the typed Termux fallback)"
+fi
+
+DISTRO_ROOTFS="${PREFIX:-/data/data/com.termux/files/usr}/var/lib/proot-distro/installed-rootfs/ubuntu"
+if proot-distro list 2>/dev/null | grep -qi "ubuntu.*installed" || [ -d "$DISTRO_ROOTFS" ]; then
+  emit ubuntu_distro ok "Ubuntu PRoot distro installed"
+  PROOT_OUT=$(proot-distro login ubuntu -- bash -lc '
+emit() {
+  d=$(printf "%s" "$3" | tr "\n" " " | tr -s " " 2>/dev/null)
+  echo "CHECK|$1|$2|$d"
+}
+for b in mongod node npm; do
+  if command -v "$b" >/dev/null 2>&1; then
+    v=""
+    case "$b" in
+      mongod) v=$(mongod --version 2>/dev/null | head -n1) ;;
+      node) v=$(node -v 2>/dev/null) ;;
+      npm) v=$(npm -v 2>/dev/null) ;;
+    esac
+    emit "ubuntu_bin_$b" ok "$(command -v "$b") ${v}"
+  else
+    emit "ubuntu_bin_$b" fail "not found in PATH"
+  fi
+done
+for s in cwmp nbi fs ui; do
+  b="genieacs-$s"
+  if command -v "$b" >/dev/null 2>&1; then
+    emit "ubuntu_bin_$b" ok "$(command -v "$b")"
+  else
+    emit "ubuntu_bin_$b" fail "not found in PATH"
+  fi
+done
+if command -v npm >/dev/null 2>&1 && npm ls -g genieacs --depth=0 >/dev/null 2>&1; then
+  emit ubuntu_npm_genieacs ok "$(npm ls -g genieacs --depth=0 2>/dev/null | grep genieacs | head -n1)"
+else
+  emit ubuntu_npm_genieacs fail "genieacs not installed globally via npm"
+fi
+if command -v ps >/dev/null 2>&1; then
+  if ps -eo comm= 2>/dev/null | grep -qx "mongod"; then
+    emit ubuntu_run_mongod ok "mongod process running"
+  else
+    emit ubuntu_run_mongod fail "mongod process not running"
+  fi
+  for s in cwmp nbi fs ui; do
+    if ps -eo args= 2>/dev/null | grep -q "[g]enieacs-$s"; then
+      emit "ubuntu_run_$s" ok "genieacs-$s process running"
+    else
+      emit "ubuntu_run_$s" fail "genieacs-$s process not running"
+    fi
+  done
+else
+  emit ubuntu_procps fail "ps not found (install procps)"
+fi
+for p in 27017 7547 7557 7567 3000; do
+  if (echo > /dev/tcp/127.0.0.1/$p) >/dev/null 2>&1; then
+    emit "ubuntu_port_$p" ok "127.0.0.1:$p accepting connections"
+  else
+    emit "ubuntu_port_$p" fail "127.0.0.1:$p not accepting connections"
+  fi
+done
+if command -v mongosh >/dev/null 2>&1; then
+  if mongosh --quiet --host 127.0.0.1 --port 27017 --eval "db.runCommand({ping:1}).ok" >/dev/null 2>&1; then
+    emit ubuntu_mongo_ping ok "MongoDB ping succeeded (mongosh)"
+  else
+    emit ubuntu_mongo_ping fail "MongoDB ping failed (mongosh)"
+  fi
+elif command -v mongo >/dev/null 2>&1; then
+  if mongo --quiet --host 127.0.0.1 --port 27017 --eval "db.runCommand({ping:1}).ok" >/dev/null 2>&1; then
+    emit ubuntu_mongo_ping ok "MongoDB ping succeeded (mongo)"
+  else
+    emit ubuntu_mongo_ping fail "MongoDB ping failed (mongo)"
+  fi
+elif (echo > /dev/tcp/127.0.0.1/27017) >/dev/null 2>&1; then
+  emit ubuntu_mongo_ping ok "TCP 27017 open (mongo shell unavailable; ping not run)"
+else
+  emit ubuntu_mongo_ping fail "MongoDB not reachable on 127.0.0.1:27017"
+fi
+if [ -x /opt/genieacs/start.sh ]; then emit ubuntu_start_script ok "/opt/genieacs/start.sh"; else emit ubuntu_start_script fail "missing or not executable"; fi
+if [ -f /opt/genieacs/genieacs.env ]; then emit ubuntu_env_file ok "/opt/genieacs/genieacs.env"; else emit ubuntu_env_file warn "missing (services may use defaults)"; fi
+if [ -d /data/db ]; then emit ubuntu_db_dir ok "/data/db"; else emit ubuntu_db_dir fail "missing MongoDB data directory /data/db"; fi
+' 2>/dev/null)
+  if [ -z "$PROOT_OUT" ]; then
+    emit ubuntu_proot_cli fail "unable to run checks inside Ubuntu proot (login failed)"
+  else
+    emit_captured "$PROOT_OUT"
+  fi
+else
+  emit ubuntu_distro fail "Ubuntu PRoot distro not installed"
+fi
+
+echo "HEALTH_DONE"
+printf 'HEALTH_DONE\n' >> "$LOG" 2>/dev/null || true
+"""
+
 class GenieDeviceRequest(BaseModel):
     serial: str = Field(..., min_length=1)
 
@@ -2854,14 +3012,15 @@ class GenieCpeTaskRequest(BaseModel):
 
 class GenieRevertRequest(BaseModel):
     serial: str = Field(..., min_length=1)
+    # Full cleanup is the default: remove everything the installer added.
     remove_forwards: bool = True
     remove_staged_files: bool = True
     stop_services: bool = True
-    uninstall_genieacs: bool = False
+    uninstall_genieacs: bool = True
     uninstall_mode: str = Field("proot", min_length=1)  # 'proot' or 'app'
-    revert_bootstrap: bool = False
-    revert_device_tweaks: bool = False
-    remove_termux_packages: bool = False
+    revert_bootstrap: bool = True
+    revert_device_tweaks: bool = True
+    remove_termux_packages: bool = True
 
 
 def _termux_run(serial: str, script_path: str, log_name: str = "install.log", action_label: str = "") -> dict[str, Any]:
@@ -3025,6 +3184,90 @@ def _is_valid_ipv4(value: str) -> bool:
     return True
 
 
+GENIE_STATE_DIR = "/data/local/tmp/adb_toolbox_genieacs/state"
+
+
+def _capture_device_tweak_state(serial: str) -> dict[str, str]:
+    """Record the phone's original settings once, before provisioning changes them."""
+    state: dict[str, str] = {}
+    try:
+        adb_shell(serial, f"mkdir -p {GENIE_STATE_DIR} && chmod 777 {GENIE_STATE_DIR}", timeout=10)
+    except Exception:
+        return state
+
+    entries = {
+        "phantom_procs": "settings get global settings_enable_monitor_phantom_procs",
+        "max_phantom": "device_config get activity_manager max_phantom_processes",
+        "sync_disabled": "device_config get_sync_disabled_for_tests",
+        "termux_whitelisted": "cmd deviceidle whitelist | grep -q com.termux && echo 1 || echo 0",
+    }
+    for key, cmd in entries.items():
+        path = f"{GENIE_STATE_DIR}/{key}.txt"
+        # Capture only once: re-provisioning must not overwrite the true original value.
+        script = (
+            f"if [ ! -f {path} ]; then "
+            f"v=$({cmd} 2>/dev/null | tail -n1); "
+            f"printf '%s\\n' \"$v\" > {path} 2>/dev/null; "
+            f"fi; cat {path} 2>/dev/null || echo ''"
+        )
+        try:
+            proc = adb_shell(serial, script, timeout=10)
+            lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
+            state[key] = lines[-1] if lines else ""
+        except Exception:
+            state[key] = ""
+    return state
+
+
+def _read_remote_file(serial: str, path: str, timeout: int = 10) -> str:
+    """Read a file from the phone, including Termux HOME via run-as when allowed."""
+    try:
+        proc = adb_shell(serial, f"cat {path} 2>/dev/null || echo ''", timeout=timeout)
+        out = (proc.stdout or "").strip()
+        if out:
+            return out
+    except Exception:
+        pass
+    try:
+        proc = run_adb(["shell", "run-as", "com.termux", "cat", path], serial=serial, timeout=timeout)
+        out = (proc.stdout or "").strip()
+        if out:
+            return out
+    except Exception:
+        pass
+    return ""
+
+
+def _log_read_command(log_name: str) -> str:
+    p = f"/data/local/tmp/adb_toolbox_genieacs/{log_name}"
+    p2 = f"/sdcard/Download/adb_toolbox_genieacs/{log_name}"
+    p3 = f"/data/data/com.termux/files/home/.adb_toolbox_genieacs/{log_name}"
+    return (
+        f"p={p}; p2={p2}; p3={p3}; "
+        "if [ -s \"$p\" ]; then cat \"$p\"; "
+        "elif [ -s \"$p2\" ]; then cat \"$p2\"; "
+        "elif [ -s \"$p3\" ]; then cat \"$p3\"; "
+        "else echo ''; fi"
+    )
+
+
+def _read_log_text(serial: str, log_name: str) -> str:
+    try:
+        proc = adb_shell(serial, _log_read_command(log_name), timeout=10)
+        text = (proc.stdout or "").replace("\r\n", "\n")
+        if text.strip():
+            return text
+    except Exception:
+        pass
+    # Last resort: Termux HOME is normally unreadable by the shell user.
+    try:
+        path = f"/data/data/com.termux/files/home/.adb_toolbox_genieacs/{log_name}"
+        proc = run_adb(["shell", "run-as", "com.termux", "cat", path], serial=serial, timeout=10)
+        return (proc.stdout or "").replace("\r\n", "\n")
+    except Exception:
+        return ""
+
+
 @app.get("/api/genieacs/status")
 async def api_genieacs_status(serial: str) -> dict[str, Any]:
     serial = _need_device(serial)
@@ -3179,9 +3422,18 @@ async def api_genieacs_bootstrap(payload: GenieDeviceRequest) -> dict[str, Any]:
         adb_shell(serial, "mkdir -p /data/local/tmp/adb_toolbox_genieacs && chmod 777 /data/local/tmp/adb_toolbox_genieacs", timeout=10)
         script = (
             "#!/data/data/com.termux/files/usr/bin/bash\n"
-            "mkdir -p ~/.termux\n"
-            "if ! grep -q \"allow-external-apps\" ~/.termux/termux.properties 2>/dev/null; then\n"
-            "  echo \"allow-external-apps=true\" >> ~/.termux/termux.properties\n"
+            "export PATH=$PREFIX/bin:$PATH\n"
+            "STATE_DIR=\"$HOME/.adb_toolbox_genieacs/state\"\n"
+            "PROPS=\"$HOME/.termux/termux.properties\"\n"
+            "mkdir -p \"$STATE_DIR\" \"$HOME/.termux\" 2>/dev/null || true\n"
+            "if [ ! -f \"$STATE_DIR/bootstrap_props_existed\" ]; then\n"
+            "  if [ -f \"$PROPS\" ]; then echo 1 > \"$STATE_DIR/bootstrap_props_existed\"; else echo 0 > \"$STATE_DIR/bootstrap_props_existed\"; fi\n"
+            "fi\n"
+            "if [ ! -f \"$STATE_DIR/bootstrap_line_preexisting\" ]; then\n"
+            "  if grep -qx \"allow-external-apps=true\" \"$PROPS\" 2>/dev/null; then echo 1 > \"$STATE_DIR/bootstrap_line_preexisting\"; else echo 0 > \"$STATE_DIR/bootstrap_line_preexisting\"; fi\n"
+            "fi\n"
+            "if ! grep -qx \"allow-external-apps=true\" \"$PROPS\" 2>/dev/null; then\n"
+            "  echo \"allow-external-apps=true\" >> \"$PROPS\"\n"
             "fi\n"
             "termux-reload-settings || true\n"
             "echo BOOTSTRAP_OK\n"
@@ -3241,6 +3493,147 @@ async def api_genieacs_detect_public_ip(payload: GenieDeviceRequest) -> dict[str
     return await asyncio.to_thread(_work)
 
 
+_HEALTH_STATIC_LABELS = {
+    "termux": "Termux shell",
+    "termux_proot_distro": "Termux package: proot-distro",
+    "termux_proot": "Termux package: proot",
+    "termux_node": "Termux package: Node.js",
+    "termux_curl": "Termux package: curl",
+    "termux_wget": "Termux package: wget",
+    "termux_bootstrap": "Termux allow-external-apps (RunCommandService)",
+    "ubuntu_distro": "Ubuntu PRoot distro installed",
+    "ubuntu_npm_genieacs": "Ubuntu: GenieACS npm package",
+    "ubuntu_mongo_ping": "MongoDB ping on 127.0.0.1:27017",
+    "ubuntu_start_script": "Ubuntu: /opt/genieacs/start.sh",
+    "ubuntu_env_file": "Ubuntu: /opt/genieacs/genieacs.env",
+    "ubuntu_db_dir": "Ubuntu: MongoDB data dir /data/db",
+    "ubuntu_procps": "Ubuntu: process tools (ps)",
+    "ubuntu_proot_cli": "Ubuntu: proot login / in-distro checks",
+}
+
+
+def _health_label(cid: str) -> str:
+    if cid in _HEALTH_STATIC_LABELS:
+        return _HEALTH_STATIC_LABELS[cid]
+    if cid.startswith("ubuntu_bin_"):
+        return f"Ubuntu: {cid[len('ubuntu_bin_'):]} installed"
+    if cid.startswith("ubuntu_run_"):
+        return f"Ubuntu: genieacs-{cid[len('ubuntu_run_'):]} running" if not cid.endswith("mongod") else "Ubuntu: mongod running"
+    if cid.startswith("ubuntu_port_"):
+        return f"Ubuntu: port {cid[len('ubuntu_port_'):]} listening"
+    if cid.startswith("adb_forward_"):
+        return f"ADB tunnel tcp:{cid[len('adb_forward_'):]}"
+    return cid.replace("_", " ").strip().title()
+
+
+def _pc_forward_checks(serial: str) -> list[dict[str, Any]]:
+    checks: list[dict[str, Any]] = []
+    try:
+        proc = run_adb(["forward", "--list"], serial=serial, timeout=10)
+        forward_text = proc.stdout or ""
+    except Exception as e:
+        return [{"id": "adb_forwards", "label": "ADB port tunnels", "status": "warn", "detail": str(e)}]
+    for port in (3000, 7547, 7557, 7567):
+        present = any(f"tcp:{port}" in ln for ln in forward_text.splitlines())
+        checks.append({
+            "id": f"adb_forward_{port}",
+            "label": f"ADB tunnel tcp:{port}",
+            "status": "ok" if present else "warn",
+            "detail": "forward present" if present else "not forwarded (optional; click Enable Tunnels)",
+        })
+    return checks
+
+
+@app.post("/api/genieacs/health")
+async def api_genieacs_health(payload: GenieDeviceRequest) -> dict[str, Any]:
+    serial = _need_device(payload.serial)
+
+    def _work() -> dict[str, Any]:
+        checks = _pc_forward_checks(serial)
+        try:
+            adb_shell(
+                serial,
+                "mkdir -p /data/local/tmp/adb_toolbox_genieacs && chmod 777 /data/local/tmp/adb_toolbox_genieacs; "
+                ": > /data/local/tmp/adb_toolbox_genieacs/health.log 2>/dev/null || true; "
+                "chmod 666 /data/local/tmp/adb_toolbox_genieacs/health.log 2>/dev/null || true",
+                timeout=10,
+            )
+        except Exception:
+            pass
+
+        TOOLS_DIR.mkdir(parents=True, exist_ok=True)
+        script_file = TOOLS_DIR / "health_genieacs.sh"
+        script_file.write_text(HEALTH_GENIEACS_SH, encoding="utf-8", newline="\n")
+        res = _termux_run(serial, str(script_file), log_name="health.log", action_label="health")
+
+        text = ""
+        complete = False
+        if res.get("ok", True):
+            deadline = time.time() + 90
+            while time.time() < deadline:
+                text = _read_log_text(serial, "health.log")
+                if "HEALTH_DONE" in text:
+                    complete = True
+                    break
+                time.sleep(1.5)
+
+        parsed: list[dict[str, Any]] = []
+        for line in text.splitlines():
+            line = line.strip()
+            if not line.startswith("CHECK|"):
+                continue
+            parts = line.split("|", 3)
+            if len(parts) < 4:
+                continue
+            cid = parts[1].strip()
+            cstatus = parts[2].strip().lower()
+            detail = parts[3].strip()
+            if cstatus not in {"ok", "warn", "fail", "skip"}:
+                cstatus = "warn"
+            parsed.append({"id": cid, "label": _health_label(cid), "status": cstatus, "detail": detail})
+
+        merged = {c["id"]: c for c in checks}
+        for c in parsed:
+            merged[c["id"]] = c
+        checks = list(merged.values())
+        summary = {
+            "total": len(checks),
+            "ok": sum(1 for c in checks if c["status"] == "ok"),
+            "warn": sum(1 for c in checks if c["status"] == "warn"),
+            "fail": sum(1 for c in checks if c["status"] == "fail"),
+            "skip": sum(1 for c in checks if c["status"] == "skip"),
+        }
+
+        if not complete:
+            status = "incomplete"
+            message = "Health check did not finish. Keep Termux visible and unlocked with the shell prompt focused, then retry."
+            if not res.get("ok", True):
+                message = res.get("error") or message
+        elif summary["fail"]:
+            status = "fail"
+            message = f"{summary['fail']} check(s) failed. See the checklist below."
+        elif summary["warn"]:
+            status = "warn"
+            message = f"Required services passed, with {summary['warn']} warning(s)."
+        else:
+            status = "ok"
+            message = "All dependencies and services are installed and running correctly."
+
+        return {
+            "ok": complete and summary["fail"] == 0,
+            "complete": complete,
+            "status": status,
+            "serial": serial,
+            "summary": summary,
+            "checks": checks,
+            "message": message,
+            "log_tail": "\n".join(text.splitlines()[-120:]),
+            "dispatch": res,
+        }
+
+    return await asyncio.to_thread(_work)
+
+
 @app.post("/api/genieacs/set-public-ip")
 async def api_genieacs_set_public_ip(payload: GeniePublicIpRequest) -> dict[str, Any]:
     serial = _need_device(payload.serial)
@@ -3258,6 +3651,8 @@ async def api_genieacs_set_public_ip(payload: GeniePublicIpRequest) -> dict[str,
 async def api_genieacs_provision(payload: GenieDeviceRequest) -> dict[str, Any]:
     serial = _need_device(payload.serial)
     def _work() -> dict[str, Any]:
+        # Record original settings before applying tweaks so Revert can restore them exactly.
+        _capture_device_tweak_state(serial)
         # Best-effort device tweaks (do not fail provisioning if OEM blocks them)
         for cmd in [
             "settings put global settings_enable_monitor_phantom_procs false",
@@ -3276,7 +3671,7 @@ async def api_genieacs_provision(payload: GenieDeviceRequest) -> dict[str, Any]:
         
         res = _termux_run(serial, str(script_file), log_name="install.log", action_label="install")
 
-        for port in ("3000", "7547", "7557"):
+        for port in ("3000", "7547", "7557", "7567"):
             try:
                 run_adb(["forward", f"tcp:{port}", f"tcp:{port}"], serial=serial, timeout=10)
             except Exception:
@@ -3308,100 +3703,196 @@ async def api_genieacs_service(payload: GenieServiceRequest) -> dict[str, Any]:
 async def api_genieacs_forward(payload: GenieDeviceRequest) -> dict[str, Any]:
     serial = _need_device(payload.serial)
     def _work() -> dict[str, Any]:
-        run_adb(["forward", "tcp:3000", "tcp:3000"], serial=serial)
-        run_adb(["forward", "tcp:7547", "tcp:7547"], serial=serial)
-        run_adb(["forward", "tcp:7557", "tcp:7557"], serial=serial)
+        for port in ("3000", "7547", "7557", "7567"):
+            run_adb(["forward", f"tcp:{port}", f"tcp:{port}"], serial=serial)
         return {"ok": True}
     return await asyncio.to_thread(_work)
 
 
 def _build_revert_script(req: GenieRevertRequest) -> str:
-    # Script runs inside Termux (bash). Keep it defensive.
+    """Generate the Termux-side revert script.
+
+    The installer snapshots the original Termux package list and the bootstrap script
+    records whether termux.properties already existed. This script uses that state so
+    Revert removes only what ADB Toolbox added.
+    """
     lines = [
         "#!/data/data/com.termux/files/usr/bin/bash",
         "export PATH=$PREFIX/bin:$PATH",
         "LOG_DIR=/data/local/tmp/adb_toolbox_genieacs",
-        "LOG=\"$LOG_DIR/revert.log\"",
-        "mkdir -p \"$LOG_DIR\" 2>/dev/null || true",
-        "touch \"$LOG\" 2>/dev/null || true",
-        "chmod 666 \"$LOG\" 2>/dev/null || true",
-        "if ! (echo __log_test__ >> \"$LOG\") 2>/dev/null; then",
-        "  for d in /sdcard/Download/adb_toolbox_genieacs \"$HOME/.adb_toolbox_genieacs\"; do",
-        "    mkdir -p \"$d\" 2>/dev/null || true",
-        "    if (echo __log_test__ >> \"$d/revert.log\") 2>/dev/null; then LOG_DIR=\"$d\"; LOG=\"$d/revert.log\"; break; fi",
-        "  done",
-        "fi",
-        "chmod 666 \"$LOG\" 2>/dev/null || true",
-        "exec >> \"$LOG\" 2>&1",
-        "echo \"=== ADB Toolbox Revert Started at $(date) ===\"",
-        "echo \"Log file: $LOG\"",
+        'LOG="$LOG_DIR/revert.log"',
+        'mkdir -p "$LOG_DIR" 2>/dev/null || true',
+        'touch "$LOG" 2>/dev/null || true',
+        'chmod 666 "$LOG" 2>/dev/null || true',
+        'if ! (echo __log_test__ >> "$LOG") 2>/dev/null; then',
+        '  for d in "$HOME/.adb_toolbox_genieacs" /sdcard/Download/adb_toolbox_genieacs; do',
+        '    mkdir -p "$d" 2>/dev/null || true',
+        '    if (echo __log_test__ >> "$d/revert.log") 2>/dev/null; then LOG_DIR="$d"; LOG="$d/revert.log"; break; fi',
+        '  done',
+        'fi',
+        'chmod 666 "$LOG" 2>/dev/null || true',
+        'if [ "$LOG_DIR" != "/data/local/tmp/adb_toolbox_genieacs" ]; then',
+        '  mkdir -p /data/local/tmp/adb_toolbox_genieacs 2>/dev/null || true',
+        '  ( while true; do cp "$LOG" /data/local/tmp/adb_toolbox_genieacs/revert.log 2>/dev/null; sleep 2; done ) & _LOG_SYNC_PID=$!',
+        "  trap 'kill $_LOG_SYNC_PID 2>/dev/null || true' EXIT",
+        'fi',
+        'if command -v tee >/dev/null 2>&1; then exec > >(tee -a "$LOG") 2>&1; else exec >> "$LOG" 2>&1; fi',
+        'set +e',
+        'STATE_DIR="$HOME/.adb_toolbox_genieacs/state"',
+        'echo "=== ADB Toolbox Full Revert Started at $(date) ==="',
+        'echo "Log file: $LOG"',
+        'echo "Releasing Termux wake lock (if held)..."; termux-wake-unlock 2>/dev/null || true',
     ]
 
     if req.stop_services:
         lines += [
-            "echo \"[1/4] Stopping GenieACS services (best effort)...\"",
-            "if command -v proot-distro >/dev/null 2>&1; then",
-            "  proot-distro login ubuntu -- bash -lc '/opt/genieacs/stop.sh || pkill -f genieacs || true' 2>/dev/null || true",
-            "else",
-            "  echo \"proot-distro not found; skipping service stop.\"",
-            "fi",
-            "pkill -f genieacs 2>/dev/null || true",
+            'echo "[1/6] Stopping GenieACS services (best effort)..."',
+            'if command -v proot-distro >/dev/null 2>&1; then',
+            "  proot-distro login ubuntu -- bash -lc 'if [ -x /opt/genieacs/stop.sh ]; then /opt/genieacs/stop.sh; else pkill -f genieacs-; pkill -x mongod; fi' 2>/dev/null || true",
+            'fi',
+            'pkill -f "genieacs-" 2>/dev/null || true',
         ]
+    else:
+        lines += ['echo "[1/6] Skipping service stop."']
 
     if req.uninstall_genieacs:
         if req.uninstall_mode == "proot":
             lines += [
-                "echo \"[2/4] Removing Ubuntu proot distro (GenieACS install)...\"",
-                "if command -v proot-distro >/dev/null 2>&1; then",
-                "  proot-distro remove ubuntu || echo \"WARN: failed to remove ubuntu proot distro (it may not exist).\"",
-                "else",
-                "  echo \"proot-distro not found; nothing to remove.\"",
-                "fi",
+                'echo "[2/6] Removing Ubuntu proot distro (removes all apt/npm/MongoDB/GenieACS files)..."',
+                'if command -v proot-distro >/dev/null 2>&1; then',
+                '  proot-distro remove ubuntu || echo "WARN: failed to remove ubuntu proot distro (it may not exist)."',
+                'else',
+                '  echo "proot-distro not found; nothing to remove."',
+                'fi',
             ]
         else:
             lines += [
-                "echo \"[2/4] Removing GenieACS app from Ubuntu proot (keeping distro)...\"",
-                "if command -v proot-distro >/dev/null 2>&1; then",
-                "  proot-distro login ubuntu -- bash -lc 'npm uninstall -g genieacs || true; rm -rf /opt/genieacs /var/log/genieacs || true; echo GenieACS app files removed' 2>/dev/null || echo \"WARN: unable to clean GenieACS inside proot.\"",
-                "else",
-                "  echo \"proot-distro not found; nothing to remove.\"",
-                "fi",
+                'echo "[2/6] Removing GenieACS app, data and logs from Ubuntu proot (keeping distro)..."',
+                'if command -v proot-distro >/dev/null 2>&1; then',
+                "  proot-distro login ubuntu -- bash -lc 'npm uninstall -g genieacs >/dev/null 2>&1 || true; rm -rf /opt/genieacs /var/log/genieacs /var/log/mongodb.log /data/db; echo GenieACS app, data and logs removed' 2>/dev/null || echo \"WARN: unable to clean GenieACS inside proot.\"",
+                'else',
+                '  echo "proot-distro not found; nothing to remove."',
+                'fi',
             ]
     else:
-        lines += ["echo \"[2/4] Skipping GenieACS uninstall.\""]
+        lines += ['echo "[2/6] Skipping GenieACS uninstall."']
 
     if req.revert_bootstrap:
         lines += [
-            "echo \"[3/4] Reverting Termux bootstrap (allow-external-apps)...\"",
-            "mkdir -p ~/.termux",
-            "if [ -f ~/.termux/termux.properties ]; then",
-            "  # remove only the exact line we added",
-            "  tmp=$(mktemp 2>/dev/null || echo ~/.termux/termux.properties.tmp)",
-            "  grep -v '^allow-external-apps=true$' ~/.termux/termux.properties > \"$tmp\" || true",
-            "  mv \"$tmp\" ~/.termux/termux.properties",
-            "  echo \"Removed allow-external-apps=true (if present).\"",
-            "else",
-            "  echo \"No ~/.termux/termux.properties found.\"",
-            "fi",
-            "termux-reload-settings 2>/dev/null || true",
+            'echo "[3/6] Reverting Termux bootstrap (allow-external-apps)..."',
+            'PROPS="$HOME/.termux/termux.properties"',
+            'PREEXISTING=""',
+            'EXISTED=""',
+            'if [ -f "$STATE_DIR/bootstrap_line_preexisting" ]; then PREEXISTING=$(cat "$STATE_DIR/bootstrap_line_preexisting" 2>/dev/null); fi',
+            'if [ -f "$STATE_DIR/bootstrap_props_existed" ]; then EXISTED=$(cat "$STATE_DIR/bootstrap_props_existed" 2>/dev/null); fi',
+            'if [ "$PREEXISTING" = "1" ]; then',
+            '  echo "allow-external-apps=true existed before ADB Toolbox; leaving it enabled."',
+            'elif [ -f "$PROPS" ]; then',
+            '  tmp="$PROPS.adb_toolbox_tmp"',
+            '  grep -v "^allow-external-apps=true$" "$PROPS" > "$tmp" 2>/dev/null || true',
+            '  mv "$tmp" "$PROPS" 2>/dev/null || true',
+            '  if [ "$EXISTED" = "0" ] && [ ! -s "$PROPS" ]; then',
+            '    rm -f "$PROPS" 2>/dev/null || true',
+            '    rmdir "$HOME/.termux" 2>/dev/null || true',
+            '    echo "Removed bootstrap-created termux.properties."',
+            '  else',
+            '    echo "Removed allow-external-apps=true from termux.properties."',
+            '  fi',
+            'else',
+            '  echo "No termux.properties found; nothing to revert."',
+            'fi',
+            'termux-reload-settings 2>/dev/null || true',
         ]
     else:
-        lines += ["echo \"[3/4] Skipping Termux bootstrap revert.\""]
+        lines += ['echo "[3/6] Skipping Termux bootstrap revert."']
 
     if req.remove_termux_packages:
         lines += [
-            "echo \"[4/4] Removing Termux packages installed for GenieACS (optional)...\"",
-            "pkg uninstall -y proot-distro proot nodejs-lts 2>/dev/null || echo \"WARN: package removal failed or packages not installed.\"",
+            'echo "[4/6] Removing Termux packages that the installer added (only newly-added packages)..."',
+            'EXPLICIT="proot-distro proot nodejs-lts curl wget git ca-certificates openssl-tool"',
+            'ADDED="$STATE_DIR/termux_packages_added.txt"',
+            'if [ ! -s "$ADDED" ] && [ -s "$STATE_DIR/termux_packages_before.txt" ]; then',
+            '  dpkg-query -W -f="${Package}\\n" 2>/dev/null | sort -u > /tmp/adb_toolbox_current_pkgs.txt',
+            '  comm -13 "$STATE_DIR/termux_packages_before.txt" /tmp/adb_toolbox_current_pkgs.txt > "$ADDED" 2>/dev/null || true',
+            'fi',
+            'TO_REMOVE=""',
+            'for p in $EXPLICIT; do',
+            '  if [ -s "$ADDED" ] && grep -qx "$p" "$ADDED"; then TO_REMOVE="$TO_REMOVE $p"; fi',
+            'done',
+            'if [ -n "$TO_REMOVE" ]; then',
+            '  echo "Removing:$TO_REMOVE"',
+            '  pkg uninstall -y $TO_REMOVE 2>/dev/null || echo "WARN: some Termux packages could not be removed."',
+            'else',
+            '  echo "No installer-added Termux packages to remove (snapshot unavailable or nothing new)."',
+            'fi',
         ]
     else:
-        lines += ["echo \"[4/4] Skipping Termux package removal.\""]
+        lines += ['echo "[4/6] Skipping Termux package removal."']
+
+    if req.remove_staged_files:
+        lines += [
+            'echo "[5/6] Removing Termux cache, state and logs..."',
+            'rm -rf "$HOME/.adb_toolbox_genieacs" 2>/dev/null || true',
+            'rm -rf /sdcard/Download/adb_toolbox_genieacs 2>/dev/null || true',
+            'echo "Removed Termux HOME cache/state and shared-storage staging."',
+        ]
+    else:
+        lines += ['echo "[5/6] Keeping Termux cache/state/logs."']
 
     lines += [
-        "echo \"=== Termux-side revert steps finished ===\"",
-        "echo \"NOTE: ADB forwards/staged files/device tweaks (if selected) are handled by ADB Toolbox on the PC side.\"",
-        "",
+        'echo "[6/6] Termux-side cleanup complete."',
+        'echo "REVERT_DONE"',
+        '',
     ]
     return "\n".join(lines)
+
+
+def _restore_device_tweaks(serial: str) -> tuple[str, list[str]]:
+    """Restore the settings captured before provisioning. Falls back to sane defaults."""
+    def state(key: str) -> str:
+        return _read_remote_file(serial, f"{GENIE_STATE_DIR}/{key}.txt").strip()
+
+    phantom = state("phantom_procs")
+    max_phantom = state("max_phantom")
+    sync_disabled = state("sync_disabled")
+    whitelisted = state("termux_whitelisted")
+    have_state = any([phantom, max_phantom, sync_disabled, whitelisted])
+
+    applied: list[str] = []
+    if not have_state:
+        # State is missing (e.g. installed before state tracking was added): best effort.
+        adb_shell(serial, "cmd deviceidle whitelist -com.termux", timeout=10)
+        adb_shell(serial, "settings put global settings_enable_monitor_phantom_procs 1", timeout=10)
+        adb_shell(serial, "device_config put activity_manager max_phantom_processes 32", timeout=10)
+        adb_shell(serial, "device_config set_sync_disabled_for_tests none", timeout=10)
+        return "ok (best-effort defaults; original state snapshot was missing)", applied
+
+    if whitelisted == "0":
+        adb_shell(serial, "cmd deviceidle whitelist -com.termux", timeout=10)
+        applied.append("deviceidle whitelist")
+
+    if phantom:
+        if phantom in {"null", ""}:
+            adb_shell(serial, "settings delete global settings_enable_monitor_phantom_procs", timeout=10)
+        else:
+            adb_shell(serial, f"settings put global settings_enable_monitor_phantom_procs {phantom}", timeout=10)
+        applied.append("phantom procs")
+
+    if max_phantom:
+        if max_phantom in {"null", ""}:
+            adb_shell(serial, "device_config delete activity_manager max_phantom_processes", timeout=10)
+        else:
+            adb_shell(serial, f"device_config put activity_manager max_phantom_processes {max_phantom}", timeout=10)
+        applied.append("max phantom processes")
+
+    if sync_disabled:
+        if sync_disabled in {"null", ""}:
+            adb_shell(serial, "device_config set_sync_disabled_for_tests none", timeout=10)
+        else:
+            adb_shell(serial, f"device_config set_sync_disabled_for_tests {sync_disabled}", timeout=10)
+        applied.append("sync disabled mode")
+
+    return "ok (restored original values: " + (", ".join(applied) if applied else "no changes needed") + ")", applied
 
 
 @app.post("/api/genieacs/revert")
@@ -3413,31 +3904,41 @@ async def api_genieacs_revert(payload: GenieRevertRequest) -> dict[str, Any]:
     def _work() -> dict[str, Any]:
         result: dict[str, Any] = {"ok": True, "steps": {}, "warnings": []}
 
-        # PC/ADB-side cleanup first
         if payload.remove_forwards:
             try:
-                run_adb(["forward", "--remove", "tcp:3000"], serial=serial, timeout=10)
-                run_adb(["forward", "--remove", "tcp:7547"], serial=serial, timeout=10)
-                run_adb(["forward", "--remove", "tcp:7557"], serial=serial, timeout=10)
+                for port in ("3000", "7547", "7557", "7567"):
+                    try:
+                        run_adb(["forward", "--remove", f"tcp:{port}"], serial=serial, timeout=10)
+                    except Exception:
+                        pass
                 result["steps"]["remove_forwards"] = "ok"
             except Exception as e:
                 result["steps"]["remove_forwards"] = f"error: {e}"
                 result["warnings"].append(f"remove_forwards: {e}")
 
         if payload.revert_device_tweaks:
-            # Best-effort restore to common defaults. These may differ by OEM; report as best-effort.
             try:
-                adb_shell(serial, "cmd deviceidle whitelist -com.termux", timeout=10)
-                adb_shell(serial, "settings put global settings_enable_monitor_phantom_procs 1", timeout=10)
-                adb_shell(serial, "device_config put activity_manager max_phantom_processes 32", timeout=10)
-                adb_shell(serial, "device_config set_sync_disabled_for_tests none", timeout=10)
-                result["steps"]["revert_device_tweaks"] = "ok (best-effort defaults applied)"
+                summary, _ = _restore_device_tweaks(serial)
+                result["steps"]["revert_device_tweaks"] = summary
             except Exception as e:
                 result["steps"]["revert_device_tweaks"] = f"error: {e}"
                 result["warnings"].append(f"revert_device_tweaks: {e}")
 
-        needs_termux = any([payload.stop_services, payload.uninstall_genieacs, payload.revert_bootstrap, payload.remove_termux_packages])
+        needs_termux = any([
+            payload.stop_services,
+            payload.uninstall_genieacs,
+            payload.revert_bootstrap,
+            payload.remove_termux_packages,
+        ])
+        completed = False
         if needs_termux:
+            adb_shell(
+                serial,
+                "mkdir -p /data/local/tmp/adb_toolbox_genieacs && chmod 777 /data/local/tmp/adb_toolbox_genieacs; "
+                ": > /data/local/tmp/adb_toolbox_genieacs/revert.log 2>/dev/null || true; "
+                "chmod 666 /data/local/tmp/adb_toolbox_genieacs/revert.log 2>/dev/null || true",
+                timeout=10,
+            )
             script = _build_revert_script(payload)
             script_file = TOOLS_DIR / "revert_genieacs.sh"
             script_file.write_text(script, encoding="utf-8", newline="\n")
@@ -3446,31 +3947,60 @@ async def api_genieacs_revert(payload: GenieRevertRequest) -> dict[str, Any]:
             if not res.get("ok", True):
                 result["ok"] = False
                 result["error"] = res.get("error", "Failed to start Termux revert command")
+            else:
+                deadline = time.time() + 180
+                text = ""
+                while time.time() < deadline:
+                    text = _read_log_text(serial, "revert.log")
+                    if "REVERT_DONE" in text:
+                        completed = True
+                        break
+                    time.sleep(2.0)
+                result["log_tail"] = "\n".join(text.splitlines()[-200:])
+                if not completed:
+                    result["ok"] = False
+                    result["error"] = "Termux revert did not finish. Keep Termux visible/unlocked and retry."
+                    result["warnings"].append(result["error"])
         else:
-            # No termux work; still create a small revert log marker for UI clarity
+            completed = True
             adb_shell(serial, "mkdir -p /data/local/tmp/adb_toolbox_genieacs && chmod 777 /data/local/tmp/adb_toolbox_genieacs", timeout=10)
             adb_shell(serial, "echo '=== ADB Toolbox Revert: no Termux-side steps selected ===' >> /data/local/tmp/adb_toolbox_genieacs/revert.log", timeout=10)
             result["steps"]["termux_revert"] = "skipped"
 
         if payload.remove_staged_files:
-            # If termux steps were requested, they may still be running; keep logs unless explicitly removing.
-            # We remove staged dir now (best effort). If Termux is mid-run, script was already pushed to /data/local/tmp/adb_toolbox_genieacs/script.sh.
-            # So only remove when no termux work was requested.
-            if needs_termux:
-                result["steps"]["remove_staged_files"] = "skipped (termux revert may still be running; remove after it finishes)"
-                result["warnings"].append("Staged files not removed because Termux-side revert may still be running. Use 'Remove staged files only' after completion.")
+            if needs_termux and not completed:
+                result["steps"]["remove_staged_files"] = "skipped (Termux revert incomplete; logs kept for retry)"
+                result["warnings"].append("Staged files kept because the Termux revert did not finish.")
             else:
                 try:
-                    adb_shell(serial, "rm -rf /data/local/tmp/adb_toolbox_genieacs", timeout=10)
+                    adb_shell(serial, "rm -rf /data/local/tmp/adb_toolbox_genieacs /sdcard/Download/adb_toolbox_genieacs", timeout=15)
                     result["steps"]["remove_staged_files"] = "ok"
                 except Exception as e:
                     result["steps"]["remove_staged_files"] = f"error: {e}"
                     result["warnings"].append(f"remove_staged_files: {e}")
+                # Remove generated PC-side helper scripts too.
+                for name in (
+                    "install_genieacs.sh",
+                    "control_genieacs.sh",
+                    "detect_public_ip.sh",
+                    "health_genieacs.sh",
+                    "revert_genieacs.sh",
+                    "bootstrap_termux.sh",
+                ):
+                    try:
+                        (TOOLS_DIR / name).unlink(missing_ok=True)
+                    except Exception:
+                        pass
+        else:
+            result["steps"]["remove_staged_files"] = "skipped"
 
-        if result["warnings"] and result.get("ok", True):
-            result["message"] = "Revert completed with warnings. See step details/log."
-        elif result.get("ok", True):
-            result["message"] = "Revert started/completed. Check revert log for Termux-side steps."
+        if result.get("ok", True):
+            if result["warnings"]:
+                result["message"] = "Full revert completed with warnings. See step details and log tail."
+            else:
+                result["message"] = "Full revert completed. Everything installed by ADB Toolbox was removed."
+        else:
+            result["message"] = result.get("error", "Revert incomplete.")
         return result
 
     return await asyncio.to_thread(_work)
@@ -3598,7 +4128,7 @@ async def api_genieacs_netcheck(serial: str, port: int = 7547) -> dict[str, Any]
 @app.get("/api/genieacs/logs/stream")
 async def api_genieacs_logs(serial: str, type: str = "install") -> StreamingResponse:
     serial = _need_device(serial)
-    if type not in {"install", "runtime", "revert"}:
+    if type not in {"install", "runtime", "revert", "health"}:
         type = "install"
     log_name = f"{type}.log"
 
