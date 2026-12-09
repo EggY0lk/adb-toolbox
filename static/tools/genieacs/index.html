@@ -28,7 +28,10 @@
       <p class="text-xs text-slate-400 mt-1">Run a standalone GenieACS Auto-Configuration Server on your Samsung / Android phone over ADB.</p>
     </div>
     <div class="flex items-center gap-2">
-      <button id="btn-refresh" class="btn btn-ghost text-xs" type="button">↻ Refresh Status</button>
+      <div class="flex gap-2">
+        <button id="btn-set-public-ip" class="btn btn-ghost text-xs" type="button" title="Manually set TM public WAN IP">Set WAN IP</button>
+        <button id="btn-refresh" class="btn btn-ghost text-xs" type="button">↻ Refresh IPs</button>
+      </div>
       <a id="btn-ui" class="btn btn-primary text-xs hidden" href="http://localhost:3000" target="_blank">Open GenieACS UI (3000) ↗</a>
     </div>
   </header>
@@ -56,7 +59,7 @@
           <button class="copy-btn" type="button" data-copy="lan-ip">Copy</button>
           <div class="lbl">Samsung LAN IP</div>
           <div id="card-lan-ip" class="val mt-1">—</div>
-          <div class="text-[10px] text-slate-500 mt-1">For router port forwarding destination</div>
+          <div class="text-[10px] text-slate-500 mt-1">Samsung Wi-Fi LAN IP (TM router port-forward destination)</div>
         </div>
         <div class="ip-card">
           <button class="copy-btn" type="button" data-copy="lan-acs">Copy</button>
@@ -68,7 +71,7 @@
           <button class="copy-btn" type="button" data-copy="pub-acs">Copy</button>
           <div class="lbl">Public WAN ACS URL</div>
           <div id="card-pub-acs" class="val mt-1">—</div>
-          <div class="text-[10px] text-slate-500 mt-1">Via router port forward on TCP 7547</div>
+          <div class="text-[10px] text-slate-500 mt-1">Via router port forward on TCP 7547 (use Set WAN IP if detection fails)</div>
         </div>
         <div class="ip-card">
           <button class="copy-btn" type="button" data-copy="mac">Copy</button>
@@ -119,15 +122,49 @@
           </div>
           <div class="flex items-center gap-2">
             <div class="seg text-xs" role="group">
-              <button id="log-type-install" class="active px-3 py-1 bg-blue-600 text-white rounded-l" type="button">Install Log</button>
-              <button id="log-type-runtime" class="px-3 py-1 bg-slate-800 text-slate-300 rounded-r" type="button">Runtime Log</button>
+              <button id="log-type-install" class="active px-3 py-1 bg-blue-600 text-white rounded-l" type="button">Install</button>
+              <button id="log-type-runtime" class="px-3 py-1 bg-slate-800 text-slate-300" type="button">Runtime</button>
+              <button id="log-type-revert" class="px-3 py-1 bg-slate-800 text-slate-300 rounded-r" type="button">Revert</button>
             </div>
             <button id="btn-clear-log" class="btn btn-ghost text-xs py-1 px-2" type="button">Clear</button>
           </div>
         </div>
         <div id="terminal" class="terminal">Select a device and view live installation/runtime output here…</div>
+        <p class="text-[10px] text-slate-500">Tip: keep Termux on-screen (unlocked) with the shell prompt focused. The app dispatches the command via Termux RunCommandService and also types a fallback command. If logs stay empty, tap "Bootstrap Termux" once, grant Termux storage permission (for log fallback), and try again.</p>
       </section>
     </div>
+
+    <!-- Revert / Uninstall -->
+    <section class="card p-4 sm:p-5 space-y-4 border-amber-500/30">
+      <div class="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <div class="eyebrow">04 · Revert / Uninstall</div>
+          <h2 class="text-sm font-semibold text-white">Remove GenieACS / Bootstrap Changes</h2>
+          <p class="text-[11px] text-slate-400 mt-0.5">Use this to undo the 1-click provision or bootstrap changes on the selected device. Termux-side steps require Termux to be visible/unlocked.</p>
+        </div>
+        <div class="flex gap-2">
+          <button id="btn-revert-log" class="btn btn-secondary text-xs" type="button">View Revert Log</button>
+          <button id="btn-revert" class="btn btn-danger text-xs" type="button">Revert Selected</button>
+        </div>
+      </div>
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px] text-slate-300">
+        <label class="flex items-start gap-2"><input id="rv-stop" type="checkbox" class="mt-0.5" checked><span><span class="text-slate-100 font-medium">Stop GenieACS services</span><br><span class="text-slate-500">Stops running genieacs-* processes (best effort).</span></span></label>
+        <label class="flex items-start gap-2"><input id="rv-forwards" type="checkbox" class="mt-0.5" checked><span><span class="text-slate-100 font-medium">Remove ADB forwards</span><br><span class="text-slate-500">Removes tcp:3000/7547/7557 forwards on this PC.</span></span></label>
+        <label class="flex items-start gap-2"><input id="rv-uninstall" type="checkbox" class="mt-0.5"><span><span class="text-slate-100 font-medium">Uninstall GenieACS from Termux</span><br><span class="text-slate-500">Removes the install created by 1-click provision.</span></span></label>
+        <label class="flex items-start gap-2"><input id="rv-bootstrap" type="checkbox" class="mt-0.5"><span><span class="text-slate-100 font-medium">Revert Termux bootstrap</span><br><span class="text-slate-500">Removes <code>allow-external-apps=true</code> from <code>~/.termux/termux.properties</code>.</span></span></label>
+        <label class="flex items-start gap-2"><input id="rv-staged" type="checkbox" class="mt-0.5"><span><span class="text-slate-100 font-medium">Remove staged temp files</span><br><span class="text-slate-500">Deletes <code>/data/local/tmp/adb_toolbox_genieacs</code> (logs/scripts). Skipped if a Termux revert is still running.</span></span></label>
+        <label class="flex items-start gap-2"><input id="rv-tweaks" type="checkbox" class="mt-0.5"><span><span class="text-slate-100 font-medium">Revert device tweaks (best effort)</span><br><span class="text-slate-500">Undo whitelist/phantom-process changes using common defaults (may differ by OEM).</span></span></label>
+      </div>
+      <div class="flex flex-wrap items-center gap-3 text-[11px]">
+        <label class="text-slate-400">Uninstall mode</label>
+        <select id="rv-mode" class="bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-xs text-slate-200">
+          <option value="proot">Remove Ubuntu proot distro (clean, removes distro data)</option>
+          <option value="app">Remove GenieACS app only (keep Ubuntu proot)</option>
+        </select>
+        <label class="flex items-center gap-2 text-slate-400"><input id="rv-pkgs" type="checkbox" class="mt-0.5"><span>Also remove Termux packages (proot-distro/proot/nodejs-lts)</span></label>
+      </div>
+      <p class="text-[10px] text-amber-300/80">Destructive options require confirmation. "Remove Ubuntu proot distro" deletes the Ubuntu proot environment and GenieACS data inside it.</p>
+    </section>
 
     <!-- Connected CPEs (TR-069) -->
     <section class="card p-4 sm:p-5 space-y-4">
@@ -166,10 +203,20 @@
 
   <script>
     (function () {
+      console.log('[GenieACS] page script loaded');
       const $ = (id) => document.getElementById(id);
       let selectedSerial = '';
       let activeLogType = 'install';
       let eventSource = null;
+      let lastLogError = '';
+
+      window.addEventListener('error', (e) => {
+        try {
+          const msg = 'UI error: ' + (e && e.message ? e.message : 'unknown');
+          const term = $('terminal');
+          if (term) term.textContent += msg + '\n';
+        } catch (_) {}
+      });
 
       function showToast(msg, duration = 2500) {
         const t = $('toast');
@@ -192,7 +239,7 @@
         const { ok, data } = await api('/api/wifi/devices');
         const sel = $('device-select');
         sel.innerHTML = '';
-        const devices = (data.devices || []).filter(d => d.state === 'device');
+        const devices = ((data && data.devices) || []).filter(d => d.state === 'device');
         if (!devices.length) {
           sel.innerHTML = '<option value="">— No authorized devices —</option>';
           selectedSerial = '';
@@ -206,6 +253,7 @@
         });
         selectedSerial = sel.value;
         refreshStatus();
+        loadCpes();
       }
 
       async function refreshStatus() {
@@ -217,6 +265,8 @@
         $('card-lan-acs').textContent = data.lan_acs_url || '—';
         $('card-pub-acs').textContent = data.public_acs_url || '—';
         $('card-mac').textContent = data.wifi_mac || '—';
+        const pubHint = data.public_ip_is_lan_fallback ? ' (LAN fallback — phone WAN IP not detected)' : ' (detected from Samsung)';
+        $('card-pub-acs').title = (data.public_acs_url || '') + pubHint + (data.public_ip_source ? ' ['+data.public_ip_source+']' : '');
 
         if (data.ui_ready) {
           $('btn-ui').classList.remove('hidden');
@@ -245,56 +295,191 @@
         selectedSerial = e.target.value;
         refreshStatus();
         loadCpes();
+        connectLogStream();
       });
 
-      $('btn-refresh').addEventListener('click', () => {
-        loadDevices();
-        showToast('Status refreshed');
+      $('btn-refresh').addEventListener('click', async () => {
+        const btn = $('btn-refresh');
+        if (selectedSerial) {
+          btn.disabled = true;
+          showToast('Detecting Samsung public IP via Termux...', 4000);
+          try {
+            const { ok, data } = await api('/api/genieacs/detect-public-ip', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ serial: selectedSerial })
+            });
+            await refreshStatus();
+            if (ok && data && data.public_ip) showToast('Detected WAN IP: ' + data.public_ip, 4000);
+            else showToast('Public IP not detected. Use Set WAN IP if needed.', 5000);
+          } catch (e) {
+            await refreshStatus();
+            showToast('Status refreshed (public IP detect failed)', 4000);
+          } finally {
+            btn.disabled = false;
+          }
+        } else {
+          loadDevices();
+          showToast('Status refreshed');
+        }
+      });
+
+      $('btn-set-public-ip').addEventListener('click', async () => {
+        selectedSerial = $('device-select').value || selectedSerial;
+        if (!selectedSerial) { showToast('Select a device first', 2000); return; }
+        const current = $('card-pub-acs').textContent.replace('http://','').split(':')[0] || '';
+        const ip = prompt('Enter TM public/WAN IP for the Samsung (used for PUBLIC WAN ACS URL):', current === '—' ? '' : current);
+        if (!ip) return;
+        const { ok, data } = await api('/api/genieacs/set-public-ip', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ serial: selectedSerial, public_ip: ip.trim() })
+        });
+        if (ok) {
+          showToast(data.message || 'Public WAN IP set');
+          await refreshStatus();
+        } else {
+          showToast('Set WAN IP failed: ' + ((data && (data.error || data.detail)) || 'unknown'), 4000);
+        }
       });
 
       $('btn-bootstrap').addEventListener('click', async () => {
+        const btn = $('btn-bootstrap');
+        selectedSerial = $('device-select').value || selectedSerial;
         if (!selectedSerial) { showToast('Select a device first', 2000); return; }
-        showToast('Bootstrapping Termux permissions…', 3000);
-        const { ok, data } = await api('/api/genieacs/bootstrap-termux', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ serial: selectedSerial })
-        });
-        if (ok) showToast('Termux bootstrapped successfully!');
-        else showToast('Bootstrap failed: ' + (data.error || 'unknown'), 3000);
+        btn.disabled = true;
+        btn.textContent = 'Bootstrapping…';
+        showToast('Sending bootstrap command to Termux… keep Termux visible.', 5000);
+        $('terminal').textContent = 'Bootstrapping Termux (allow-external-apps)...\n';
+        try {
+          const { ok, data } = await api('/api/genieacs/bootstrap-termux', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ serial: selectedSerial })
+          });
+          if (ok) showToast((data && data.message) || 'Bootstrap command sent to Termux. Accept any prompt there if shown.', 5000);
+          else showToast('Bootstrap failed: ' + ((data && (data.error || data.detail)) || 'unknown'), 4000);
+        } catch (e) {
+          showToast('Bootstrap failed: ' + (e && e.message ? e.message : e), 5000);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = 'Bootstrap Termux';
+        }
       });
 
       $('btn-provision').addEventListener('click', async () => {
-        if (!selectedSerial) { showToast('Select a device first', 2000); return; }
-        showToast('Starting 1-click installation on phone…', 4000);
-        const { ok, data } = await api('/api/genieacs/provision', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ serial: selectedSerial })
-        });
-        if (ok) {
-          showToast('Installation started in Termux! Check logs.');
-          connectLogStream();
-        } else {
-          showToast('Provision failed: ' + (data.error || 'unknown'), 3000);
+        const btn = $('btn-provision');
+        selectedSerial = $('device-select').value || selectedSerial;
+        if (!selectedSerial) { showToast('Select a device first', 2500); return; }
+        btn.disabled = true;
+        btn.textContent = '⏳ Provisioning…';
+        showToast('Starting 1-click installation on phone… keep Termux visible/unlocked.', 5000);
+        $('terminal').textContent = 'Starting provision...\n';
+        try {
+          const { ok, data } = await api('/api/genieacs/provision', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ serial: selectedSerial })
+          });
+          if (ok) {
+            showToast(data.message || 'Install command sent to Termux. Watch the log below.', 5000);
+            activeLogType = 'install';
+            $('log-type-install').className = 'px-3 py-1 bg-blue-600 text-white rounded-l';
+            $('log-type-runtime').className = 'px-3 py-1 bg-slate-800 text-slate-300';
+            $('log-type-revert').className = 'px-3 py-1 bg-slate-800 text-slate-300 rounded-r';
+            connectLogStream();
+          } else {
+            const msg = (data && (data.error || data.detail)) || 'unknown error';
+            showToast('Provision failed: ' + msg, 5000);
+            $('terminal').textContent += 'Provision failed: ' + msg + '\n';
+          }
+        } catch (e) {
+          showToast('Provision failed: ' + (e && e.message ? e.message : e), 5000);
+          $('terminal').textContent += 'Provision error: ' + (e && e.message ? e.message : e) + '\n';
+        } finally {
+          btn.disabled = false;
+          btn.textContent = '⚡ 1-Click Install & Provision';
         }
       });
 
       async function controlService(action) {
         if (!selectedSerial) { showToast('Select a device first', 2000); return; }
-        showToast(`Sending ${action} command…`);
+        showToast(`Sending ${action} command to Termux… keep Termux visible.`, 4000);
         const { ok, data } = await api('/api/genieacs/service', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ serial: selectedSerial, action })
         });
-        if (ok) showToast(`Service ${action} command executed`);
-        else showToast(`Failed: ${data.error || 'unknown'}`, 3000);
+        if (ok) {
+          showToast(`Service ${action} command sent to Termux`);
+          activeLogType = 'runtime';
+          $('log-type-runtime').className = 'px-3 py-1 bg-blue-600 text-white';
+          $('log-type-install').className = 'px-3 py-1 bg-slate-800 text-slate-300 rounded-l';
+          $('log-type-revert').className = 'px-3 py-1 bg-slate-800 text-slate-300 rounded-r';
+          connectLogStream();
+        } else {
+          showToast(`Failed: ${data.error || data.detail || 'unknown'}`, 3000);
+        }
       }
 
       $('btn-start').addEventListener('click', () => controlService('start'));
       $('btn-stop').addEventListener('click', () => controlService('stop'));
       $('btn-restart').addEventListener('click', () => controlService('restart'));
+
+      $('btn-revert-log').addEventListener('click', () => {
+        activeLogType = 'revert';
+        $('log-type-revert').className = 'px-3 py-1 bg-blue-600 text-white rounded-r';
+        $('log-type-install').className = 'px-3 py-1 bg-slate-800 text-slate-300 rounded-l';
+        $('log-type-runtime').className = 'px-3 py-1 bg-slate-800 text-slate-300';
+        connectLogStream();
+      });
+
+      $('btn-revert').addEventListener('click', async () => {
+        if (!selectedSerial) { showToast('Select a device first', 2000); return; }
+        const payload = {
+          serial: selectedSerial,
+          stop_services: $('rv-stop').checked,
+          remove_forwards: $('rv-forwards').checked,
+          uninstall_genieacs: $('rv-uninstall').checked,
+          uninstall_mode: $('rv-mode').value,
+          revert_bootstrap: $('rv-bootstrap').checked,
+          remove_staged_files: $('rv-staged').checked,
+          revert_device_tweaks: $('rv-tweaks').checked,
+          remove_termux_packages: $('rv-pkgs').checked,
+        };
+        const selectedCount = Object.entries(payload).filter(([k,v]) => typeof v === 'boolean' && v).length;
+        if (selectedCount === 0) { showToast('Select at least one revert option.', 2500); return; }
+
+        let msg = 'Revert selected GenieACS/Termux changes on ' + selectedSerial + '?';
+        if (payload.uninstall_genieacs && payload.uninstall_mode === 'proot') msg += '\n\nThis will REMOVE the Ubuntu proot distro (GenieACS data inside it).';
+        if (payload.revert_device_tweaks) msg += '\n\nDevice tweak revert is best-effort (common defaults).';
+        if (payload.stop_services || payload.uninstall_genieacs || payload.revert_bootstrap || payload.remove_termux_packages) {
+          msg += '\n\nKeep Termux visible/unlocked for Termux-side steps.';
+        }
+        if (!confirm(msg)) return;
+
+        showToast('Starting revert…', 4000);
+        activeLogType = 'revert';
+        $('log-type-revert').className = 'px-3 py-1 bg-blue-600 text-white rounded-r';
+        $('log-type-install').className = 'px-3 py-1 bg-slate-800 text-slate-300 rounded-l';
+        $('log-type-runtime').className = 'px-3 py-1 bg-slate-800 text-slate-300';
+        $('terminal').textContent = 'Starting revert...\n';
+        connectLogStream();
+
+        const { ok, data } = await api('/api/genieacs/revert', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (ok) {
+          showToast(data.message || 'Revert started/completed.', 5000);
+          if (data.warnings && data.warnings.length) {
+            $('terminal').textContent += '\n[Warnings]\n- ' + data.warnings.join('\n- ') + '\n';
+          }
+        } else {
+          showToast('Revert failed: ' + (data.error || data.detail || 'unknown'), 5000);
+        }
+      });
 
       $('btn-forward-toggle').addEventListener('click', async () => {
         if (!selectedSerial) { showToast('Select a device first', 2000); return; }
@@ -310,10 +495,21 @@
 
       $('btn-net-check').addEventListener('click', async () => {
         if (!selectedSerial) { showToast('Select a device first', 2000); return; }
-        $('net-check-result').textContent = 'Testing public reachability on port 7547…';
+        $('net-check-result').textContent = 'Checking port 7547 on the Samsung (local service) + optional host reachability context…';
         const { ok, data } = await api(`/api/genieacs/network-check?serial=${encodeURIComponent(selectedSerial)}&port=7547`);
         if (ok && data) {
-          $('net-check-result').innerHTML = `LAN IP: <b>${data.lan_ip}</b><br>Public IP: <b>${data.public_ip}</b><br>Port 7547 Reachable: <b class="${data.reachable ? 'text-emerald-400' : 'text-rose-400'}">${data.reachable ? 'YES (Open)' : 'NO (Closed / CGNAT)'}</b><br><span class="text-[10px] text-slate-400">${data.message}</span>`;
+          const localOk = !!(data.local_service_reachable ?? data.reachable);
+          const hostOk = !!data.host_reachable;
+          const hostNote = data.host_check_error ? ` (${data.host_check_error})` : '';
+          const forwardOk = !!data.adb_forward_reachable;
+          $('net-check-result').innerHTML = `
+            LAN IP (Samsung): <b>${data.lan_ip || '—'}</b><br>
+            Public/WAN IP (Samsung network): <b>${data.public_ip || '—'}</b>${data.public_ip_is_lan_fallback ? ' <span class="text-amber-300">(LAN fallback — use Set WAN IP)</span>' : ''}<br>
+            Router port-forward destination: <b class="text-cyan-300">${data.port_forward_target || ((data.lan_ip || '—') + ':7547')}</b> (Samsung LAN IP)<br>
+            Port 7547 on Samsung: <b class="${localOk ? 'text-emerald-400' : 'text-rose-400'}">${localOk ? 'LISTENING / REACHABLE' : 'NOT REACHABLE'}</b>${forwardOk ? ' <span class="text-[10px] text-emerald-400">(confirmed via ADB forward)</span>' : ''}<br>
+            VM/host check to public IP (cross-WAN context only): <b class="${hostOk ? 'text-emerald-400' : 'text-slate-400'}">${hostOk ? 'REACHABLE' : 'NOT REACHABLE / SKIPPED'}</b><span class="text-[10px] text-slate-500">${hostNote}</span><br>
+            <span class="text-[10px] text-slate-400">${data.message || ''}</span>
+          `;
         } else {
           $('net-check-result').textContent = 'Network check failed.';
         }
@@ -324,6 +520,7 @@
         if (eventSource) eventSource.close();
         const term = $('terminal');
         term.textContent = `--- Tailing ${activeLogType}.log ---\n`;
+        lastLogError = '';
         if (!selectedSerial) return;
 
         eventSource = new EventSource(`/api/genieacs/logs/stream?serial=${encodeURIComponent(selectedSerial)}&type=${activeLogType}`);
@@ -333,6 +530,10 @@
             if (d.line) {
               term.textContent += d.line + '\n';
               term.scrollTop = term.scrollHeight;
+              if (/(^|\s)(ERROR|FAILED|failed|not found|Permission denied|No installation candidate)/i.test(d.line) && d.line !== lastLogError) {
+                lastLogError = d.line;
+                showToast('Log error: ' + d.line.slice(0, 180), 6000);
+              }
             }
           } catch (e) {}
         };
@@ -344,14 +545,24 @@
       $('log-type-install').addEventListener('click', () => {
         activeLogType = 'install';
         $('log-type-install').className = 'px-3 py-1 bg-blue-600 text-white rounded-l';
-        $('log-type-runtime').className = 'px-3 py-1 bg-slate-800 text-slate-300 rounded-r';
+        $('log-type-runtime').className = 'px-3 py-1 bg-slate-800 text-slate-300';
+        $('log-type-revert').className = 'px-3 py-1 bg-slate-800 text-slate-300 rounded-r';
         connectLogStream();
       });
 
       $('log-type-runtime').addEventListener('click', () => {
         activeLogType = 'runtime';
-        $('log-type-runtime').className = 'px-3 py-1 bg-blue-600 text-white rounded-r';
+        $('log-type-runtime').className = 'px-3 py-1 bg-blue-600 text-white';
         $('log-type-install').className = 'px-3 py-1 bg-slate-800 text-slate-300 rounded-l';
+        $('log-type-revert').className = 'px-3 py-1 bg-slate-800 text-slate-300 rounded-r';
+        connectLogStream();
+      });
+
+      $('log-type-revert').addEventListener('click', () => {
+        activeLogType = 'revert';
+        $('log-type-revert').className = 'px-3 py-1 bg-blue-600 text-white rounded-r';
+        $('log-type-install').className = 'px-3 py-1 bg-slate-800 text-slate-300 rounded-l';
+        $('log-type-runtime').className = 'px-3 py-1 bg-slate-800 text-slate-300';
         connectLogStream();
       });
 
