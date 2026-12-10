@@ -52,10 +52,11 @@ The dashboard runs locally at `http://127.0.0.1:8080`. Pick a tool from the hub 
 
 ## Quick start
 
+Run these commands from the project folder (the one containing `server.py`).
+
 ### Windows (PowerShell)
 
 ```powershell
-cd adb-toolbox
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe server.py --open
@@ -64,7 +65,6 @@ python -m venv .venv
 ### Linux / macOS
 
 ```bash
-cd adb-toolbox
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python server.py --open
@@ -74,19 +74,21 @@ Open <http://127.0.0.1:8080> (or use `--open` to launch a browser). Add `--host 
 
 ### Stopping the server
 
-If the server is running in your terminal, press `Ctrl+C`. To stop it from another terminal:
+If the server is running in your terminal, press `Ctrl+C`. To stop it from another terminal, use the command for your OS:
+
+**Windows (PowerShell):**
+
+```powershell
+Get-NetTCPConnection -LocalPort 8080 -State Listen |
+  ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }
+```
+
+**Linux / macOS:**
 
 ```bash
-# Linux / macOS — kill whatever is listening on port 8080
 kill $(lsof -ti:8080)
 # fallback if lsof is not installed
 fuser -k 8080/tcp
-```
-
-```powershell
-# Windows (PowerShell) — kill whatever is listening on port 8080
-Get-NetTCPConnection -LocalPort 8080 -State Listen |
-  ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }
 ```
 
 ## Usage
