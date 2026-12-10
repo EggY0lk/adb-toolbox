@@ -54,6 +54,23 @@ python3 -m venv .venv
 
 Open http://127.0.0.1:8080 (or use `--open` to launch a browser). Add `--host 0.0.0.0` to expose it on your LAN (trusted networks only — there is no authentication).
 
+### Stopping the server
+
+If the server is running in your terminal, press `Ctrl+C`. To stop it from another terminal:
+
+```bash
+# Linux / macOS — kill whatever is listening on port 8080
+kill $(lsof -ti:8080)
+# fallback if lsof is not installed
+fuser -k 8080/tcp
+```
+
+```powershell
+# Windows (PowerShell) — kill whatever is listening on port 8080
+Get-NetTCPConnection -LocalPort 8080 -State Listen |
+  ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }
+```
+
 ## Usage
 
 - Open `http://127.0.0.1:8080` to see the **hub**.
