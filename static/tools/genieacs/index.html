@@ -32,6 +32,7 @@
         <button id="btn-refresh" class="btn btn-ghost text-xs" type="button">↻ Refresh IPs</button>
       </div>
       <a id="btn-ui" class="btn btn-primary text-xs hidden" href="http://localhost:3000" target="_blank">Open GenieACS UI (3000) ↗</a>
+      <a id="btn-ui-public" class="btn btn-secondary text-xs hidden" href="#" target="_blank">Open GenieACS UI (Public IP) ↗</a>
     </div>
   </header>
 
@@ -300,6 +301,14 @@
           $('btn-ui').classList.remove('hidden');
         } else {
           $('btn-ui').classList.add('hidden');
+        }
+        const pubBtn = $('btn-ui-public');
+        if (data.ui_ready && data.public_ip && !data.public_ip_is_lan_fallback) {
+          pubBtn.href = 'http://' + data.public_ip + ':3000';
+          pubBtn.textContent = 'Open GenieACS UI (Public ' + data.public_ip + ':3000) ↗';
+          pubBtn.classList.remove('hidden');
+        } else {
+          pubBtn.classList.add('hidden');
         }
       }
 
