@@ -26,6 +26,7 @@ import argparse
 import asyncio
 import csv
 import io
+import ipaddress
 import json
 import logging
 import os
@@ -56,7 +57,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 APP_NAME = "ADB Toolbox"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.3.0"
 BIND_HOST = "127.0.0.1"
 BIND_PORT = 8080
 
@@ -2549,27 +2550,13 @@ GENIEACS_DIR = "/data/local/tmp/adb_toolbox_genieacs"
 
 INSTALL_GENIEACS_SH = r"""#!/data/data/com.termux/files/usr/bin/bash
 export PATH=$PREFIX/bin:$PATH
-LOG_DIR=/data/local/tmp/adb_toolbox_genieacs
+# Termux cannot write /data/local/tmp on many Samsung builds (SELinux), so
+# write to Termux HOME; the WebGUI reads it through `run-as com.termux`.
+LOG_DIR="$HOME/.adb_toolbox_genieacs"
 LOG="$LOG_DIR/install.log"
 mkdir -p "$LOG_DIR" 2>/dev/null || true
 touch "$LOG" 2>/dev/null || true
 chmod 666 "$LOG" 2>/dev/null || true
-# Prefer adb-readable /data/local/tmp; fall back to Termux HOME if not writable.
-if ! (echo "__log_test__" >> "$LOG") 2>/dev/null; then
-  for d in "$HOME/.adb_toolbox_genieacs"; do
-    mkdir -p "$d" 2>/dev/null || true
-    if (echo "__log_test__" >> "$d/install.log") 2>/dev/null; then
-      LOG_DIR="$d"; LOG="$d/install.log"; break
-    fi
-  done
-fi
-chmod 666 "$LOG" 2>/dev/null || true
-# Mirror to /data/local/tmp for adb-side WebGUI streaming when using a fallback log path.
-if [ "$LOG_DIR" != "/data/local/tmp/adb_toolbox_genieacs" ]; then
-  mkdir -p /data/local/tmp/adb_toolbox_genieacs 2>/dev/null || true
-  ( while true; do cp "$LOG" /data/local/tmp/adb_toolbox_genieacs/install.log 2>/dev/null; sleep 2; done ) & _LOG_SYNC_PID=$!
-  trap 'kill $_LOG_SYNC_PID 2>/dev/null || true' EXIT
-fi
 echo "=== GenieACS Installation Started at $(date) ===" >> "$LOG" 2>/dev/null || true
 # Capture to log; also mirror to terminal when running interactively.
 if command -v tee >/dev/null 2>&1; then
@@ -2829,25 +2816,13 @@ fi
 CONTROL_GENIEACS_SH = r"""#!/data/data/com.termux/files/usr/bin/bash
 export PATH=$PREFIX/bin:$PATH
 ACTION="$1"
-LOG_DIR=/data/local/tmp/adb_toolbox_genieacs
+# Termux cannot write /data/local/tmp on many Samsung builds (SELinux), so
+# write to Termux HOME; the WebGUI reads it through `run-as com.termux`.
+LOG_DIR="$HOME/.adb_toolbox_genieacs"
 LOG="$LOG_DIR/runtime.log"
 mkdir -p "$LOG_DIR" 2>/dev/null || true
 touch "$LOG" 2>/dev/null || true
 chmod 666 "$LOG" 2>/dev/null || true
-if ! (echo "__log_test__" >> "$LOG") 2>/dev/null; then
-  for d in "$HOME/.adb_toolbox_genieacs"; do
-    mkdir -p "$d" 2>/dev/null || true
-    if (echo "__log_test__" >> "$d/runtime.log") 2>/dev/null; then
-      LOG_DIR="$d"; LOG="$d/runtime.log"; break
-    fi
-  done
-fi
-chmod 666 "$LOG" 2>/dev/null || true
-if [ "$LOG_DIR" != "/data/local/tmp/adb_toolbox_genieacs" ]; then
-  mkdir -p /data/local/tmp/adb_toolbox_genieacs 2>/dev/null || true
-  ( while true; do cp "$LOG" /data/local/tmp/adb_toolbox_genieacs/runtime.log 2>/dev/null; sleep 2; done ) & _LOG_SYNC_PID=$!
-  trap 'kill $_LOG_SYNC_PID 2>/dev/null || true' EXIT
-fi
 echo "=== GenieACS Control Action: $ACTION at $(date) ===" >> "$LOG" 2>/dev/null || true
 if command -v tee >/dev/null 2>&1; then
   exec > >(tee -a "$LOG") 2>&1
@@ -2934,33 +2909,21 @@ echo "=== Action $ACTION finished successfully ==="
 
 HEALTH_GENIEACS_SH = r"""#!/data/data/com.termux/files/usr/bin/bash
 export PATH=$PREFIX/bin:$PATH
-LOG_DIR=/data/local/tmp/adb_toolbox_genieacs
+# Termux cannot write /data/local/tmp on many Samsung builds (SELinux), so
+# write to Termux HOME; the WebGUI reads it through `run-as com.termux`.
+# Optionally mirror to /sdcard/Download when Termux has storage permission.
+LOG_DIR="$HOME/.adb_toolbox_genieacs"
 LOG="$LOG_DIR/health.log"
 mkdir -p "$LOG_DIR" 2>/dev/null || true
-touch "$LOG" 2>/dev/null || true
+: > "$LOG" 2>/dev/null || true
 chmod 666 "$LOG" 2>/dev/null || true
-
-# If /data/local/tmp is not writable by Termux (some Samsung builds), use
-# Termux HOME and mirror every line to an adb-readable path. Never run a
-# blind copy loop: it can overwrite a newer run with stale content.
 MIRROR_LOG=""
-if ! (echo __log_test__ >> "$LOG") 2>/dev/null; then
-  LOG_DIR="$HOME/.adb_toolbox_genieacs"
-  LOG="$LOG_DIR/health.log"
-  mkdir -p "$LOG_DIR" 2>/dev/null || true
-  : > "$LOG" 2>/dev/null || true
-  chmod 666 "$LOG" 2>/dev/null || true
-  for m in /data/local/tmp/adb_toolbox_genieacs/health.log /sdcard/Download/adb_toolbox_genieacs/health.log; do
-    mkdir -p "$(dirname "$m")" 2>/dev/null || true
-    if (echo __mirror_test__ >> "$m") 2>/dev/null; then
-      MIRROR_LOG="$m"
-      : > "$m" 2>/dev/null || true
-      chmod 666 "$m" 2>/dev/null || true
-      break
-    fi
-  done
+mkdir -p /sdcard/Download/adb_toolbox_genieacs 2>/dev/null || true
+if (echo __mirror_test__ >> /sdcard/Download/adb_toolbox_genieacs/health.log) 2>/dev/null; then
+  MIRROR_LOG=/sdcard/Download/adb_toolbox_genieacs/health.log
+  : > "$MIRROR_LOG" 2>/dev/null || true
+  chmod 666 "$MIRROR_LOG" 2>/dev/null || true
 fi
-chmod 666 "$LOG" 2>/dev/null || true
 
 termux-wake-lock >/dev/null 2>&1 || true
 trap 'termux-wake-unlock >/dev/null 2>&1 || true' EXIT
@@ -3012,11 +2975,6 @@ if command -v proot >/dev/null 2>&1; then emit termux_proot ok "$(command -v pro
 if command -v node >/dev/null 2>&1; then emit termux_node ok "$(node -v 2>/dev/null)"; else emit termux_node warn "node not found in Termux (only needed during install)"; fi
 if command -v curl >/dev/null 2>&1; then emit termux_curl ok "$(command -v curl)"; else emit termux_curl warn "curl not found in Termux (needed for install/public IP detection)"; fi
 if command -v wget >/dev/null 2>&1; then emit termux_wget ok "$(command -v wget)"; else emit termux_wget warn "wget not found in Termux (needed during install)"; fi
-if [ -f "$HOME/.termux/termux.properties" ] && grep -qx "allow-external-apps=true" "$HOME/.termux/termux.properties" 2>/dev/null; then
-  emit termux_bootstrap ok "allow-external-apps=true"
-else
-  emit termux_bootstrap warn "allow-external-apps not enabled (RunCommandService may need the typed Termux fallback)"
-fi
 
 PD_RUNTIME="${PREFIX:-/data/data/com.termux/files/usr}/var/lib/proot-distro"
 has_ubuntu_container() {
@@ -3078,22 +3036,11 @@ if command -v npm >/dev/null 2>&1; then
 else
   emit ubuntu_npm_genieacs fail "npm not found in PATH"
 fi
-if command -v ps >/dev/null 2>&1; then
-  if ps -eo comm= 2>/dev/null | grep -qx "mongod"; then
-    emit ubuntu_run_mongod ok "mongod process running"
-  else
-    emit ubuntu_run_mongod fail "mongod process not running"
-  fi
-  for s in cwmp nbi fs ui; do
-    if ps -eo args= 2>/dev/null | grep -q "[g]enieacs-$s"; then
-      emit "ubuntu_run_$s" ok "genieacs-$s process running"
-    else
-      emit "ubuntu_run_$s" fail "genieacs-$s process not running"
-    fi
-  done
-else
-  emit ubuntu_procps fail "ps not found (install procps)"
-fi
+# NOTE: Do not detect processes with `ps` here. This health script is typed
+# into the Termux terminal and then runs `proot-distro login`; if the terminal
+# is already inside a proot session the new login is nested and only sees its
+# own processes, producing false "not running" results. ADB runs outside every
+# proot session, so Host-side `ps` in _pc_service_checks() is authoritative.
 if command -v mongosh >/dev/null 2>&1; then
   if BT 10 mongosh --quiet --host 127.0.0.1 --port 27017 --eval "db.runCommand({ping:1}).ok" >/dev/null 2>&1; then
     emit ubuntu_mongo_ping ok "MongoDB ping succeeded (mongosh)"
@@ -3220,71 +3167,10 @@ def _termux_run(serial: str, script_path: str, log_name: str = "install.log", ac
         _log(f"ERROR: failed to stage script: {e}")
         return {"ok": False, "method": "stage", "error": f"Failed to stage script: {e}", "manual_command": manual_command}
 
-    def _log_size() -> int:
-        cmd = (
-            "p=/data/local/tmp/adb_toolbox_genieacs/" + log_name + "; "
-            "p2=/sdcard/Download/adb_toolbox_genieacs/" + log_name + "; "
-            "p3=/data/data/com.termux/files/home/.adb_toolbox_genieacs/" + log_name + "; "
-            "for f in \"$p\" \"$p2\" \"$p3\"; do "
-            "if [ -f \"$f\" ]; then wc -c < \"$f\"; exit 0; fi; "
-            "done; echo 0"
-        )
-        try:
-            proc = adb_shell(serial, cmd, timeout=10)
-            return int((proc.stdout or "0").strip().splitlines()[-1].strip())
-        except Exception:
-            return 0
-
-    before_size = _log_size()
-
-    # Method A: RunCommandService (works when Termux is configured with allow-external-apps=true)
-    # Preferred because it doesn't depend on Termux UI focus.
-    rcs_out = ""
-    rcs_code = None
-    try:
-        rcs = run_adb([
-            "shell", "am", "startservice",
-            "--user", "0",
-            "-n", "com.termux/com.termux.app.RunCommandService",
-            "-a", "com.termux.RUN_COMMAND",
-            "--es", "com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash",
-            "--esa", "com.termux.RUN_COMMAND_ARGUMENTS", remote_script,
-            "--es", "com.termux.RUN_COMMAND_WORKDIR", "/data/data/com.termux/files/home",
-            "--ez", "com.termux.RUN_COMMAND_BACKGROUND", "true",
-        ], serial=serial, timeout=15)
-        rcs_code = rcs.returncode
-        rcs_out = ((rcs.stdout or "") + " " + (rcs.stderr or "")).strip()
-        _log(f"=== ADB Toolbox: RunCommandService dispatched{label} (rc={rcs.returncode}) ===")
-        if rcs_out:
-            safe = rcs_out.replace("'", "").replace("\n", " ")[:300]
-            _log(f"=== ADB Toolbox: RunCommandService output: {safe} ===")
-    except Exception as e:
-        _log(f"=== ADB Toolbox: RunCommandService dispatch failed{label}: {e} ===")
-
-    # Only use the typed fallback if RunCommandService clearly failed or produced no log output.
-    # This avoids running the same script twice when RunCommandService works.
-    started = False
-    rcs_clean = (rcs_code == 0 and "error" not in (rcs_out or "").lower() and "not found" not in (rcs_out or "").lower())
-    if rcs_clean:
-        for _ in range(8):
-            time.sleep(1.0)
-            if _log_size() > before_size + 10:
-                started = True
-                break
-
-    if started:
-        _log(f"=== ADB Toolbox: script output detected{label} (RunCommandService path) ===")
-        return {
-            "ok": True,
-            "method": "runcommandservice",
-            "message": f"Command dispatched{label} via Termux RunCommandService; script output detected.",
-            "runcommandservice": {"code": rcs_code, "output": rcs_out[:500]},
-            "script_output_detected": True,
-            "manual_command": manual_command,
-        }
-
-    # Method B (fallback): launch Termux and type the command.
-    # Most reliable when RunCommandService is blocked; requires Termux visible/unlocked with prompt focused.
+    # Launch Termux and type the command directly into the visible terminal.
+    # RunCommandService was removed: it needs extra Termux configuration and
+    # executes invisibly. Typing the command lets the user see exactly what is
+    # run on the phone, together with its output.
     try:
         try:
             run_adb(["shell", "input", "keyevent", "224"], serial=serial, timeout=5)  # wake
@@ -3303,24 +3189,27 @@ def _termux_run(serial: str, script_path: str, log_name: str = "install.log", ac
             run_adb(["shell", "input", "keyevent", "KEYCODE_MOVE_END"], serial=serial, timeout=5)
         except Exception:
             pass
-        # Detach the script so it survives Termux being backgrounded or its
-        # terminal session being recycled. The script writes to the adb-readable
-        # log, so the API does not need the terminal to stay attached.
-        typed = f"nohup bash {remote_script} >/dev/null 2>&1 &"
+        # Keep the command in the foreground so the Termux terminal visibly shows
+        # the entered command and the script output as it runs.
+        typed = f"bash {remote_script}"
         cmd_text = typed.replace(" ", "%s")
         run_adb(["shell", "input", "text", cmd_text], serial=serial, timeout=15)
         time.sleep(0.4)
         run_adb(["shell", "input", "keyevent", "66"], serial=serial, timeout=5)  # Enter
         _log(f"=== ADB Toolbox: typed command sent{label}: {typed} ===")
     except Exception as e:
-        _log(f"=== ADB Toolbox: typed fallback failed{label}: {e} ===")
+        _log(f"=== ADB Toolbox: typed command failed{label}: {e} ===")
+        return {
+            "ok": False,
+            "method": "termux-input",
+            "error": f"Could not type the command into Termux: {e}",
+            "manual_command": manual_command,
+        }
 
     return {
         "ok": True,
         "method": "termux-input",
-        "message": f"Command dispatched{label} via Termux typed fallback. Keep Termux on-screen/unlocked with the shell prompt focused.",
-        "runcommandservice": {"code": rcs_code, "output": rcs_out[:500]},
-        "script_output_detected": False,
+        "message": f"Command typed into the Termux terminal{label}. Keep Termux open/unlocked with the shell prompt focused.",
         "manual_command": manual_command,
     }
 
@@ -3332,6 +3221,24 @@ def _is_valid_ipv4(value: str) -> bool:
         if not p.isdigit() or not (0 <= int(p) <= 255):
             return False
     return True
+
+
+def _is_public_ipv4(value: str) -> bool:
+    """True only for a globally routable IPv4 address (not LAN/CGNAT/loopback)."""
+    if not _is_valid_ipv4(value):
+        return False
+    try:
+        addr = ipaddress.IPv4Address(value.strip())
+    except ValueError:
+        return False
+    return not (
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+    )
 
 
 GENIE_STATE_DIR = "/data/local/tmp/adb_toolbox_genieacs/state"
@@ -3350,6 +3257,7 @@ def _capture_device_tweak_state(serial: str) -> dict[str, str]:
         "max_phantom": "device_config get activity_manager max_phantom_processes",
         "sync_disabled": "device_config get_sync_disabled_for_tests",
         "termux_whitelisted": "cmd deviceidle whitelist | grep -q com.termux && echo 1 || echo 0",
+        "stay_on_while_plugged_in": "settings get global stay_on_while_plugged_in",
     }
     current: dict[str, str] = {}
     for key, cmd in entries.items():
@@ -3376,7 +3284,9 @@ def _capture_device_tweak_state(serial: str) -> dict[str, str]:
 
     for key in entries:
         path = f"{GENIE_STATE_DIR}/{key}.txt"
-        value = stock_defaults[key] if looks_tweaked else current.get(key, "")
+        # Unknown/new keys always capture the live value; only the known legacy
+        # tweak keys use hardcoded stock defaults.
+        value = stock_defaults[key] if (looks_tweaked and key in stock_defaults) else current.get(key, "")
         safe = value.replace("'", "'\"'\"'")
         # Capture only once: re-provisioning must not overwrite the true original value.
         script = (
@@ -3412,34 +3322,38 @@ def _read_remote_file(serial: str, path: str, timeout: int = 10) -> str:
     return ""
 
 
-def _log_read_command(log_name: str) -> str:
-    p = f"/data/local/tmp/adb_toolbox_genieacs/{log_name}"
-    p2 = f"/sdcard/Download/adb_toolbox_genieacs/{log_name}"
-    p3 = f"/data/data/com.termux/files/home/.adb_toolbox_genieacs/{log_name}"
-    return (
-        f"p={p}; p2={p2}; p3={p3}; "
-        "if [ -s \"$p\" ]; then cat \"$p\"; "
-        "elif [ -s \"$p2\" ]; then cat \"$p2\"; "
-        "elif [ -s \"$p3\" ]; then cat \"$p3\"; "
-        "else echo ''; fi"
-    )
+def _read_log_source(serial: str, log_name: str) -> tuple[str, str]:
+    """Return (source, text) for the richest readable copy of a log.
+
+    Termux cannot write to /data/local/tmp on many Samsung builds (SELinux),
+    so the scripts log to Termux HOME. Prefer that copy via `run-as`; fall back
+    to adb-readable paths, which may only contain WebGUI staging markers.
+    """
+    home_path = f"/data/data/com.termux/files/home/.adb_toolbox_genieacs/{log_name}"
+    try:
+        proc = run_adb(["shell", "run-as", "com.termux", "cat", home_path], serial=serial, timeout=10)
+        text = (proc.stdout or "").replace("\r\n", "\n")
+        if text.strip():
+            return home_path, text
+    except Exception:
+        pass
+
+    for path in (
+        f"/data/local/tmp/adb_toolbox_genieacs/{log_name}",
+        f"/sdcard/Download/adb_toolbox_genieacs/{log_name}",
+    ):
+        try:
+            proc = adb_shell(serial, f"cat {path} 2>/dev/null || echo ''", timeout=10)
+            text = (proc.stdout or "").replace("\r\n", "\n")
+            if text.strip():
+                return path, text
+        except Exception:
+            pass
+    return "none", ""
 
 
 def _read_log_text(serial: str, log_name: str) -> str:
-    try:
-        proc = adb_shell(serial, _log_read_command(log_name), timeout=10)
-        text = (proc.stdout or "").replace("\r\n", "\n")
-        if text.strip():
-            return text
-    except Exception:
-        pass
-    # Last resort: Termux HOME is normally unreadable by the shell user.
-    try:
-        path = f"/data/data/com.termux/files/home/.adb_toolbox_genieacs/{log_name}"
-        proc = run_adb(["shell", "run-as", "com.termux", "cat", path], serial=serial, timeout=10)
-        return (proc.stdout or "").replace("\r\n", "\n")
-    except Exception:
-        return ""
+    return _read_log_source(serial, log_name)[1]
 
 
 @app.get("/api/genieacs/status")
@@ -3466,30 +3380,59 @@ async def api_genieacs_status(serial: str) -> dict[str, Any]:
                             lan_ip = cand
                             break
 
-        mac_proc = adb_shell(serial, "cat /sys/class/net/wlan0/address 2>/dev/null || ip link show wlan0 2>/dev/null", timeout=5)
+        # MAC detection: sysfs and `ip link` are blocked on modern Samsung builds
+        # (Permission denied), so prefer `cmd wifi status`, which reports the MAC
+        # the router sees (the one a static DHCP reservation must use). Fall back
+        # to dumpsys/sysfs/ip-link for older devices.
         wifi_mac = "00:00:00:00:00:00"
-        for line in (mac_proc.stdout or "").splitlines():
-            if ":" in line and len(line.strip()) >= 17:
+        mac_cmd = (
+            "cmd wifi status 2>/dev/null | grep -oE 'MAC: ([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}' | head -n1; "
+            "dumpsys wifi 2>/dev/null | grep -oE 'mMacAddress[=: ]+([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}' | head -n1; "
+            "cat /sys/class/net/wlan0/address 2>/dev/null; "
+            "ip link show wlan0 2>/dev/null"
+        )
+        try:
+            mac_proc = adb_shell(serial, mac_cmd, timeout=15)
+            for line in (mac_proc.stdout or "").splitlines():
                 match = re.search(r"([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", line)
-                if match:
-                    wifi_mac = match.group(0)
+                if not match:
+                    continue
+                cand = match.group(0).lower()
+                if cand != "00:00:00:00:00:00":
+                    wifi_mac = cand
                     break
+        except Exception:
+            pass
 
         # Detect Samsung's own public/WAN IP (the network the phone is on), not the VM host's.
-        # 1) Try adb-shell available tools (may be absent on Samsung).
+        # 1) Try adb-shell available tools across several providers: some networks block
+        #    individual public-IP services (e.g. api.ipify.org), so never rely on one.
         pub_cmd = (
-            "curl -s --max-time 4 https://api.ipify.org 2>/dev/null || "
-            "curl -s --max-time 4 http://api.ipify.org 2>/dev/null || "
-            "wget -qO- -T 4 https://api.ipify.org 2>/dev/null || "
-            "wget -qO- -T 4 http://api.ipify.org 2>/dev/null || "
-            "echo ''"
+            "for url in "
+            "https://api.ipify.org http://api.ipify.org "
+            "https://ifconfig.me/ip http://ifconfig.me/ip "
+            "https://icanhazip.com http://icanhazip.com "
+            "https://ident.me http://ident.me "
+            "https://checkip.amazonaws.com http://checkip.amazonaws.com; do "
+            "ip=''; "
+            "if command -v curl >/dev/null 2>&1; then "
+            "ip=$(curl -s --max-time 2 \"$url\" 2>/dev/null | tr -d '\\r' | tail -n1); "
+            "elif command -v wget >/dev/null 2>&1; then "
+            "ip=$(wget -qO- -T 2 \"$url\" 2>/dev/null | tr -d '\\r' | tail -n1); "
+            "fi; "
+            "if echo \"$ip\" | grep -Eq '^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$'; then echo \"$ip\"; fi; "
+            "done"
         )
         public_ip = ""
+        public_ip_source = ""
         try:
-            pub_proc = adb_shell(serial, pub_cmd, timeout=10)
-            candidate = (pub_proc.stdout or "").strip().splitlines()[-1].strip() if (pub_proc.stdout or "").strip() else ""
-            if _is_valid_ipv4(candidate):
-                public_ip = candidate
+            pub_proc = adb_shell(serial, pub_cmd, timeout=20)
+            for line in (pub_proc.stdout or "").splitlines():
+                candidate = line.strip()
+                if _is_public_ipv4(candidate):
+                    public_ip = candidate
+                    public_ip_source = "detected"
+                    break
         except Exception:
             public_ip = ""
 
@@ -3561,7 +3504,7 @@ mkdir -p "$HOME/.adb_toolbox_genieacs" 2>/dev/null || true
 mkdir -p /data/local/tmp/adb_toolbox_genieacs 2>/dev/null || true
 
 IP=""
-for url in https://api.ipify.org http://api.ipify.org https://ifconfig.me/ip http://ifconfig.me/ip; do
+for url in https://api.ipify.org http://api.ipify.org https://ifconfig.me/ip http://ifconfig.me/ip https://icanhazip.com http://icanhazip.com https://ident.me http://ident.me https://checkip.amazonaws.com http://checkip.amazonaws.com; do
   if command -v curl >/dev/null 2>&1; then
     IP=$(curl -s --max-time 5 "$url" 2>/dev/null | tr -d '\r' | tail -n1)
   elif command -v wget >/dev/null 2>&1; then
@@ -3586,55 +3529,6 @@ fi
     script_file.write_text(script, encoding="utf-8", newline="\n")
     # Run through Termux so it uses the phone's network and Termux's curl/wget.
     return _termux_run(serial, str(script_file), log_name="runtime.log", action_label="detect-public-ip", stage_name="detect_public_ip.sh")
-
-
-@app.post("/api/genieacs/bootstrap-termux")
-async def api_genieacs_bootstrap(payload: GenieDeviceRequest) -> dict[str, Any]:
-    serial = _need_device(payload.serial)
-    def _work() -> dict[str, Any]:
-        # Stage a bootstrap script in /data/local/tmp (readable by Termux without storage permission)
-        adb_shell(serial, "mkdir -p /data/local/tmp/adb_toolbox_genieacs && chmod 777 /data/local/tmp/adb_toolbox_genieacs", timeout=10)
-        script = (
-            "#!/data/data/com.termux/files/usr/bin/bash\n"
-            "export PATH=$PREFIX/bin:$PATH\n"
-            "STATE_DIR=\"$HOME/.adb_toolbox_genieacs/state\"\n"
-            "PROPS=\"$HOME/.termux/termux.properties\"\n"
-            "mkdir -p \"$STATE_DIR\" \"$HOME/.termux\" 2>/dev/null || true\n"
-            "if [ ! -f \"$STATE_DIR/bootstrap_props_existed\" ]; then\n"
-            "  if [ -f \"$PROPS\" ]; then echo 1 > \"$STATE_DIR/bootstrap_props_existed\"; else echo 0 > \"$STATE_DIR/bootstrap_props_existed\"; fi\n"
-            "fi\n"
-            "if [ ! -f \"$STATE_DIR/bootstrap_line_preexisting\" ]; then\n"
-            "  if grep -qx \"allow-external-apps=true\" \"$PROPS\" 2>/dev/null; then echo 1 > \"$STATE_DIR/bootstrap_line_preexisting\"; else echo 0 > \"$STATE_DIR/bootstrap_line_preexisting\"; fi\n"
-            "fi\n"
-            "if ! grep -qx \"allow-external-apps=true\" \"$PROPS\" 2>/dev/null; then\n"
-            "  echo \"allow-external-apps=true\" >> \"$PROPS\"\n"
-            "fi\n"
-            "termux-reload-settings || true\n"
-            "echo BOOTSTRAP_OK\n"
-        )
-        local_script = TOOLS_DIR / "bootstrap_termux.sh"
-        local_script.write_text(script, encoding="utf-8", newline="\n")
-        run_adb(["push", str(local_script), "/data/local/tmp/adb_toolbox_genieacs/bootstrap_termux.sh"], serial=serial, timeout=15)
-        adb_shell(serial, "chmod 755 /data/local/tmp/adb_toolbox_genieacs/bootstrap_termux.sh", timeout=10)
-
-        # Launch Termux to foreground
-        run_adb(["shell", "monkey", "-p", "com.termux", "-c", "android.intent.category.LAUNCHER", "1"], serial=serial, timeout=10)
-        time.sleep(2.0)
-        # Type a simple command (no shell metacharacters like & or > that adb input text can't handle)
-        run_adb(["shell", "input", "text", "bash%s/data/local/tmp/adb_toolbox_genieacs/bootstrap_termux.sh"], serial=serial, timeout=10)
-        run_adb(["shell", "input", "keyevent", "66"], serial=serial, timeout=5)
-        return {
-            "ok": True,
-            "message": "Bootstrap command sent to Termux",
-            "method": "termux-input",
-            "manual_command": "bash /data/local/tmp/adb_toolbox_genieacs/bootstrap_termux.sh",
-        }
-    return await asyncio.to_thread(_work)
-
-
-class GeniePublicIpRequest(BaseModel):
-    serial: str = Field(..., min_length=1)
-    public_ip: str = Field(..., min_length=1)
 
 
 @app.post("/api/genieacs/detect-public-ip")
@@ -3679,8 +3573,6 @@ _HEALTH_STATIC_LABELS = {
     "termux_node": "Termux package: Node.js",
     "termux_curl": "Termux package: curl",
     "termux_wget": "Termux package: wget",
-    "termux_bootstrap": "Termux allow-external-apps (RunCommandService)",
-    "termux_runcommandservice": "Termux RunCommandService (zero-touch ADB control)",
     "ubuntu_distro": "Ubuntu PRoot container",
     "ubuntu_npm_genieacs": "Ubuntu: GenieACS npm package",
     "ubuntu_mongo_ping": "MongoDB ping on 127.0.0.1:27017",
@@ -3709,10 +3601,10 @@ def _health_label(cid: str) -> str:
 def _pc_service_checks(serial: str) -> list[dict[str, Any]]:
     """Best-effort service checks runnable from adb shell.
 
-    These still work if Termux cannot run the health script (for example the
-    Google Play Termux build, which has no RunCommandService and ignores
-    injected keystrokes). The in-Termux checks override these entries when
-    they do run, because they are more detailed.
+    These still work if Termux cannot run the health script (for example if the
+    Termux app ignores ADB-injected keystrokes). Process detection here is
+    authoritative: ADB runs outside every proot session, so it sees the real
+    mongod/genieacs processes even when a nested in-Termux `proot login` cannot.
     """
     checks: list[dict[str, Any]] = []
     ports = (27017, 7547, 7557, 7567, 3000)
@@ -3761,7 +3653,7 @@ def _pc_service_checks(serial: str) -> list[dict[str, Any]]:
             "id": cid,
             "label": _health_label(cid),
             "status": "ok" if present else "fail",
-            "detail": f"{label_name} process running" if present else f"{label_name} process not running (checked via adb)",
+            "detail": f"{label_name} process running" if present else f"{label_name} process not running",
         })
     return checks
 
@@ -3830,26 +3722,6 @@ def _health_work(serial: str) -> dict[str, Any]:
     script_file.write_text(HEALTH_GENIEACS_SH, encoding="utf-8", newline="\n")
     res = _termux_run(serial, str(script_file), log_name="health.log", action_label="health", stage_name="health.sh")
 
-    rcs_output = ((res.get("runcommandservice") or {}).get("output") or "").lower()
-    rcs_missing = any(
-        marker in rcs_output
-        for marker in ("not found", "no service started", "does not exist", "unable to start")
-    )
-    if res.get("method") == "runcommandservice" and not rcs_missing:
-        checks.append({
-            "id": "termux_runcommandservice",
-            "label": _health_label("termux_runcommandservice"),
-            "status": "ok",
-            "detail": "RunCommandService dispatched the health script.",
-        })
-    elif rcs_missing:
-        checks.append({
-            "id": "termux_runcommandservice",
-            "label": _health_label("termux_runcommandservice"),
-            "status": "fail",
-            "detail": "Not available in this Termux build (Google Play build). Install Termux from F-Droid or GitHub for zero-touch WebGUI control.",
-        })
-
     text = ""
     complete = False
     header = "=== GenieACS Health Check at"
@@ -3857,9 +3729,7 @@ def _health_work(serial: str) -> dict[str, Any]:
         started_at = time.time()
         header_seen = False
         # If the script never starts, do not make the user wait the full 90s.
-        # The Google Play Termux build cannot be driven over ADB, so the
-        # PC-side checks are already the complete answer in that case.
-        deadline = started_at + (90 if res.get("method") != "termux-input" or not rcs_missing else 18)
+        deadline = started_at + 90
         while time.time() < deadline:
             raw = _read_log_text(serial, "health.log")
             # Ignore stale CHECK/HEALTH_DONE lines from earlier runs; only
@@ -3892,6 +3762,12 @@ def _health_work(serial: str) -> dict[str, Any]:
 
     merged = {c["id"]: c for c in checks}
     for c in parsed:
+        # ADB's process scan runs outside every proot session and is therefore
+        # authoritative. Never let a nested in-Termux login's false negative
+        # overwrite a process that ADB actually saw running.
+        existing = merged.get(c["id"])
+        if c["id"].startswith("ubuntu_run_") and existing and existing["status"] == "ok":
+            continue
         merged[c["id"]] = c
     checks = list(merged.values())
     summary = {
@@ -3904,15 +3780,7 @@ def _health_work(serial: str) -> dict[str, Any]:
 
     if not complete:
         status = "incomplete"
-        if rcs_missing:
-            message = (
-                "This Termux build cannot be driven over ADB (it has no RunCommandService; "
-                "the Google Play build). PC-side port/process checks are shown below. "
-                "Paste the copyable Termux command into Termux for the full in-Termux check, "
-                "or install Termux from F-Droid/GitHub for zero-touch WebGUI control."
-            )
-        else:
-            message = "Health check did not finish. Keep Termux visible and unlocked with the shell prompt focused, then retry."
+        message = "Health check did not finish. Keep Termux visible and unlocked with the shell prompt focused, then retry."
         if not res.get("ok", True):
             message = res.get("error") or message
     elif summary["fail"]:
@@ -3938,19 +3806,6 @@ def _health_work(serial: str) -> dict[str, Any]:
     }
 
 
-@app.post("/api/genieacs/set-public-ip")
-async def api_genieacs_set_public_ip(payload: GeniePublicIpRequest) -> dict[str, Any]:
-    serial = _need_device(payload.serial)
-    public_ip = (payload.public_ip or "").strip()
-    if not _is_valid_ipv4(public_ip):
-        raise HTTPException(status_code=400, detail="Invalid IPv4 address")
-    def _work() -> dict[str, Any]:
-        adb_shell(serial, "mkdir -p /data/local/tmp/adb_toolbox_genieacs && chmod 777 /data/local/tmp/adb_toolbox_genieacs", timeout=10)
-        # Write to adb-readable cache location. /sdcard/Download can fail with scoped-storage permission errors.
-        adb_shell(serial, f"printf '%s' '{public_ip}' > /data/local/tmp/adb_toolbox_genieacs/public_ip.txt 2>/dev/null || true", timeout=10)
-        return {"ok": True, "public_ip": public_ip, "message": f"Public WAN IP set to {public_ip}"}
-    return await asyncio.to_thread(_work)
-
 @app.post("/api/genieacs/provision")
 async def api_genieacs_provision(payload: GenieDeviceRequest) -> dict[str, Any]:
     serial = _need_device(payload.serial)
@@ -3963,6 +3818,7 @@ async def api_genieacs_provision(payload: GenieDeviceRequest) -> dict[str, Any]:
             "device_config set_sync_disabled_for_tests persistent",
             "device_config put activity_manager max_phantom_processes 2147483647",
             "cmd deviceidle whitelist +com.termux",
+            "settings put global stay_on_while_plugged_in 3",
         ]:
             try:
                 adb_shell(serial, cmd, timeout=5)
@@ -4023,23 +3879,11 @@ def _build_revert_script(req: GenieRevertRequest) -> str:
     lines = [
         "#!/data/data/com.termux/files/usr/bin/bash",
         "export PATH=$PREFIX/bin:$PATH",
-        "LOG_DIR=/data/local/tmp/adb_toolbox_genieacs",
+        'LOG_DIR="$HOME/.adb_toolbox_genieacs"',
         'LOG="$LOG_DIR/revert.log"',
         'mkdir -p "$LOG_DIR" 2>/dev/null || true',
         'touch "$LOG" 2>/dev/null || true',
         'chmod 666 "$LOG" 2>/dev/null || true',
-        'if ! (echo __log_test__ >> "$LOG") 2>/dev/null; then',
-        '  for d in "$HOME/.adb_toolbox_genieacs" /sdcard/Download/adb_toolbox_genieacs; do',
-        '    mkdir -p "$d" 2>/dev/null || true',
-        '    if (echo __log_test__ >> "$d/revert.log") 2>/dev/null; then LOG_DIR="$d"; LOG="$d/revert.log"; break; fi',
-        '  done',
-        'fi',
-        'chmod 666 "$LOG" 2>/dev/null || true',
-        'if [ "$LOG_DIR" != "/data/local/tmp/adb_toolbox_genieacs" ]; then',
-        '  mkdir -p /data/local/tmp/adb_toolbox_genieacs 2>/dev/null || true',
-        '  ( while true; do cp "$LOG" /data/local/tmp/adb_toolbox_genieacs/revert.log 2>/dev/null; sleep 2; done ) & _LOG_SYNC_PID=$!',
-        "  trap 'kill $_LOG_SYNC_PID 2>/dev/null || true' EXIT",
-        'fi',
         'if command -v tee >/dev/null 2>&1; then exec > >(tee -a "$LOG") 2>&1; else exec >> "$LOG" 2>&1; fi',
         'set +e',
         'STATE_DIR="$HOME/.adb_toolbox_genieacs/state"',
@@ -4171,7 +4015,8 @@ def _restore_device_tweaks(serial: str) -> tuple[str, list[str]]:
     max_phantom = state("max_phantom")
     sync_disabled = state("sync_disabled")
     whitelisted = state("termux_whitelisted")
-    have_state = any([phantom, max_phantom, sync_disabled, whitelisted])
+    stay_on = state("stay_on_while_plugged_in")
+    have_state = any([phantom, max_phantom, sync_disabled, whitelisted, stay_on])
 
     applied: list[str] = []
     tweaked_profile = (
@@ -4186,6 +4031,7 @@ def _restore_device_tweaks(serial: str) -> tuple[str, list[str]]:
         adb_shell(serial, "settings delete global settings_enable_monitor_phantom_procs", timeout=10)
         adb_shell(serial, "device_config put activity_manager max_phantom_processes 32", timeout=10)
         adb_shell(serial, "device_config set_sync_disabled_for_tests none", timeout=10)
+        adb_shell(serial, "settings put global stay_on_while_plugged_in 0", timeout=10)
         reason = "snapshot contained ADB Toolbox tweaks" if tweaked_profile else "original state snapshot was missing"
         return f"ok (best-effort stock defaults; {reason})", applied
 
@@ -4213,6 +4059,13 @@ def _restore_device_tweaks(serial: str) -> tuple[str, list[str]]:
         else:
             adb_shell(serial, f"device_config set_sync_disabled_for_tests {sync_disabled}", timeout=10)
         applied.append("sync disabled mode")
+
+    if stay_on:
+        if stay_on in {"null", ""}:
+            adb_shell(serial, "settings delete global stay_on_while_plugged_in", timeout=10)
+        else:
+            adb_shell(serial, f"settings put global stay_on_while_plugged_in {stay_on}", timeout=10)
+        applied.append("stay on while plugged in")
 
     return "ok (restored original values: " + (", ".join(applied) if applied else "no changes needed") + ")", applied
 
@@ -4432,7 +4285,7 @@ async def api_genieacs_netcheck(serial: str, port: int = 7547) -> dict[str, Any]
             message = (
                 f"GenieACS is reachable on port {port} on the Samsung (LAN {lan_ip}), but the phone's public WAN IP could not be detected (showing LAN fallback). "
                 f"Router port-forward destination: {lan_ip}:{port} (Samsung LAN IP). "
-                "Use Set WAN IP in the WebGUI to enter the router's public IP."
+                "Ensure the phone has internet access, then refresh the status."
             )
     else:
         message = (
@@ -4474,27 +4327,7 @@ async def api_genieacs_logs(serial: str, type: str = "install") -> StreamingResp
         last_source = None
         while True:
             try:
-                # Read primary log first; fallback to sdcard Download then Termux-home log.
-                cmd = (
-                    "p=/data/local/tmp/adb_toolbox_genieacs/" + log_name + "; "
-                    "p2=/sdcard/Download/adb_toolbox_genieacs/" + log_name + "; "
-                    "p3=/data/data/com.termux/files/home/.adb_toolbox_genieacs/" + log_name + "; "
-                    "if [ -s \"$p\" ]; then echo '__SRC__:'\"$p\"; cat \"$p\"; "
-                    "elif [ -s \"$p2\" ]; then echo '__SRC__:'\"$p2\"; cat \"$p2\"; "
-                    "elif [ -s \"$p3\" ]; then echo '__SRC__:'\"$p3\"; cat \"$p3\"; "
-                    "elif [ -f \"$p\" ]; then echo '__SRC__:'\"$p\"; cat \"$p\"; "
-                    "elif [ -f \"$p2\" ]; then echo '__SRC__:'\"$p2\"; cat \"$p2\"; "
-                    "elif [ -f \"$p3\" ]; then echo '__SRC__:'\"$p3\"; cat \"$p3\"; "
-                    "else echo '__SRC__:none'; fi"
-                )
-                proc = await asyncio.to_thread(run_adb, ["shell", cmd], serial=serial, timeout=8)
-                raw = (proc.stdout or "").replace("\r\n", "\n")
-                source = None
-                content = raw
-                if raw.startswith("__SRC__:"):
-                    first, _, rest = raw.partition("\n")
-                    source = first.replace("__SRC__:", "", 1).strip()
-                    content = rest
+                source, content = await asyncio.to_thread(_read_log_source, serial, log_name)
                 if source != last_source:
                     last_source = source
                     if source and source != "none":

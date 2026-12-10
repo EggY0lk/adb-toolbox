@@ -29,7 +29,6 @@
     </div>
     <div class="flex items-center gap-2">
       <div class="flex gap-2">
-        <button id="btn-set-public-ip" class="btn btn-ghost text-xs" type="button" title="Manually set TM public WAN IP">Set WAN IP</button>
         <button id="btn-refresh" class="btn btn-ghost text-xs" type="button">↻ Refresh IPs</button>
       </div>
       <a id="btn-ui" class="btn btn-primary text-xs hidden" href="http://localhost:3000" target="_blank">Open GenieACS UI (3000) ↗</a>
@@ -48,7 +47,6 @@
           <select id="device-select" class="field text-xs py-1.5 px-3 min-w-[220px]" aria-label="Device">
             <option value="">Searching for devices…</option>
           </select>
-          <button id="btn-bootstrap" class="btn btn-secondary text-xs" type="button">Bootstrap Termux</button>
           <button id="btn-provision" class="btn btn-primary text-xs" type="button">⚡ 1-Click Install & Provision</button>
         </div>
       </div>
@@ -71,7 +69,7 @@
           <button class="copy-btn" type="button" data-copy="pub-acs">Copy</button>
           <div class="lbl">Public WAN ACS URL</div>
           <div id="card-pub-acs" class="val mt-1">—</div>
-          <div class="text-[10px] text-slate-500 mt-1">Via router port forward on TCP 7547 (use Set WAN IP if detection fails)</div>
+          <div class="text-[10px] text-slate-500 mt-1">Via router port forward on TCP 7547</div>
         </div>
         <div class="ip-card">
           <button class="copy-btn" type="button" data-copy="mac">Copy</button>
@@ -82,15 +80,15 @@
       </div>
 
       <p class="mt-4 text-[10px] text-slate-500">
-        Zero-touch ADB control needs Termux installed from F-Droid or GitHub with <code class="text-slate-300">allow-external-apps=true</code>.
-        The Google Play Termux build has no external command service, so it falls back to a copyable one-line command.
+        Commands are typed directly into the Termux terminal so you can see exactly what runs on the phone.
+        Keep Termux open/unlocked with the shell prompt focused while a job is dispatched.
       </p>
 
       <div id="manual-command-panel" class="hidden mt-4 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3">
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div class="min-w-0">
             <div class="text-[11px] font-semibold text-amber-200">If nothing started in Termux, paste this one command</div>
-            <div class="text-[10px] text-amber-200/70">This Termux build does not accept ADB-injected input. Open Termux, long-press → Paste, then press Enter. The job runs detached, so you can leave Termux afterwards.</div>
+            <div class="text-[10px] text-amber-200/70">If the command was not typed automatically, open Termux, long-press → Paste, then press Enter.</div>
             <code id="manual-command-text" class="block mt-1 text-[11px] text-emerald-300 break-all"></code>
           </div>
           <button id="btn-copy-manual" class="btn btn-secondary text-[11px] py-1 px-2 whitespace-nowrap" type="button">Copy command</button>
@@ -146,7 +144,7 @@
           </div>
         </div>
         <div id="terminal" class="terminal">Select a device and view live installation/runtime output here…</div>
-        <p class="text-[10px] text-slate-500">Tip: keep Termux on-screen (unlocked) with the shell prompt focused. The app dispatches the command via Termux RunCommandService and also types a fallback command. If logs stay empty, tap "Bootstrap Termux" once, grant Termux storage permission (for log fallback), and try again.</p>
+        <p class="text-[10px] text-slate-500">Tip: keep Termux on-screen (unlocked) with the shell prompt focused. Commands are typed into the visible terminal, so you can watch them run. If the text does not appear, use the copyable command above.</p>
       </section>
     </div>
 
@@ -305,7 +303,7 @@
         }
       }
 
-      // Manual Termux command fallback (Termux builds without RunCommandService).
+      // Manual Termux command fallback.
       function manualDispatch(data) {
         if (!data) return null;
         if (data.manual_command) return data;
@@ -374,7 +372,7 @@
             showManualCommand(data);
             await refreshStatus();
             if (ok && data && data.public_ip) showToast('Detected WAN IP: ' + data.public_ip, 4000);
-            else showToast('Public IP not detected. Use Set WAN IP if needed.', 5000);
+            else showToast('Public IP not detected. Ensure the phone has internet access, then refresh.', 5000);
           } catch (e) {
             await refreshStatus();
             showToast('Status refreshed (public IP detect failed)', 4000);
@@ -384,50 +382,6 @@
         } else {
           loadDevices();
           showToast('Status refreshed');
-        }
-      });
-
-      $('btn-set-public-ip').addEventListener('click', async () => {
-        selectedSerial = $('device-select').value || selectedSerial;
-        if (!selectedSerial) { showToast('Select a device first', 2000); return; }
-        const current = $('card-pub-acs').textContent.replace('http://','').split(':')[0] || '';
-        const ip = prompt('Enter TM public/WAN IP for the Samsung (used for PUBLIC WAN ACS URL):', current === '—' ? '' : current);
-        if (!ip) return;
-        const { ok, data } = await api('/api/genieacs/set-public-ip', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ serial: selectedSerial, public_ip: ip.trim() })
-        });
-        if (ok) {
-          showToast(data.message || 'Public WAN IP set');
-          await refreshStatus();
-        } else {
-          showToast('Set WAN IP failed: ' + ((data && (data.error || data.detail)) || 'unknown'), 4000);
-        }
-      });
-
-      $('btn-bootstrap').addEventListener('click', async () => {
-        const btn = $('btn-bootstrap');
-        selectedSerial = $('device-select').value || selectedSerial;
-        if (!selectedSerial) { showToast('Select a device first', 2000); return; }
-        btn.disabled = true;
-        btn.textContent = 'Bootstrapping…';
-        showToast('Sending bootstrap command to Termux… keep Termux visible.', 5000);
-        $('terminal').textContent = 'Bootstrapping Termux (allow-external-apps)...\n';
-        try {
-          const { ok, data } = await api('/api/genieacs/bootstrap-termux', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ serial: selectedSerial })
-          });
-          showManualCommand(data);
-          if (ok) showToast((data && data.message) || 'Bootstrap command sent to Termux. Accept any prompt there if shown.', 5000);
-          else showToast('Bootstrap failed: ' + ((data && (data.error || data.detail)) || 'unknown'), 4000);
-        } catch (e) {
-          showToast('Bootstrap failed: ' + (e && e.message ? e.message : e), 5000);
-        } finally {
-          btn.disabled = false;
-          btn.textContent = 'Bootstrap Termux';
         }
       });
 
@@ -591,7 +545,7 @@
           const forwardOk = !!data.adb_forward_reachable;
           $('net-check-result').innerHTML = `
             LAN IP (Samsung): <b>${data.lan_ip || '—'}</b><br>
-            Public/WAN IP (Samsung network): <b>${data.public_ip || '—'}</b>${data.public_ip_is_lan_fallback ? ' <span class="text-amber-300">(LAN fallback — use Set WAN IP)</span>' : ''}<br>
+            Public/WAN IP (Samsung network): <b>${data.public_ip || '—'}</b>${data.public_ip_is_lan_fallback ? ' <span class="text-amber-300">(LAN fallback — WAN IP not detected)</span>' : ''}<br>
             Router port-forward destination: <b class="text-cyan-300">${data.port_forward_target || ((data.lan_ip || '—') + ':7547')}</b> (Samsung LAN IP)<br>
             Port 7547 on Samsung: <b class="${localOk ? 'text-emerald-400' : 'text-rose-400'}">${localOk ? 'LISTENING / REACHABLE' : 'NOT REACHABLE'}</b>${forwardOk ? ' <span class="text-[10px] text-emerald-400">(confirmed via ADB forward)</span>' : ''}<br>
             VM/host check to public IP (cross-WAN context only): <b class="${hostOk ? 'text-emerald-400' : 'text-slate-400'}">${hostOk ? 'REACHABLE' : 'NOT REACHABLE / SKIPPED'}</b><span class="text-[10px] text-slate-500">${hostNote}</span><br>
