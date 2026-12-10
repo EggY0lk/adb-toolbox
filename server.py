@@ -2569,6 +2569,10 @@ echo "=== GenieACS Script Execution Initialized ==="
 echo "Log file: $LOG"
 echo "Device: $(uname -a 2>/dev/null || echo unknown)"
 
+# --- Install-time flags (set by the Python side via string replacement) ---
+INSTALL_STUN="__INSTALL_STUN__"
+STUN_LISTEN_IP="__STUN_LISTEN_IP__"
+
 # --- Snapshot original state so Revert can remove exactly what this installer added ---
 STATE_DIR="$HOME/.adb_toolbox_genieacs/state"
 mkdir -p "$STATE_DIR" 2>/dev/null || true
@@ -2669,6 +2673,37 @@ echo "mongod installed: $(command -v mongod) ($(mongod --version | head -n1))"
 echo "Installing GenieACS..."
 npm install -g genieacs
 
+# Install coturn (STUN server) if requested
+if [ "$INSTALL_STUN" = "true" ]; then
+  echo "Installing coturn (STUN server)..."
+  apt-get update && apt-get install -y coturn
+  echo "coturn installed: $(command -v turnserver 2>/dev/null || echo 'not found')"
+  
+  # Backup original config once
+  if [ ! -f /etc/turnserver.conf.backup ]; then
+    cp /etc/turnserver.conf /etc/turnserver.conf.backup 2>/dev/null || true
+    echo "Backed up original /etc/turnserver.conf"
+  fi
+  
+  # Write STUN-only config
+  cat > /etc/turnserver.conf << TURNEOF
+listening-ip=$STUN_LISTEN_IP
+listening-port=3478
+stun-only
+no-auth
+no-tcp
+no-tls
+no-dtls
+no-cli
+pidfile=/var/run/turnserver.pid
+log-file=/var/log/turnserver.log
+simple-log
+proc-user=root
+proc-group=root
+TURNEOF
+  echo "Written /etc/turnserver.conf for STUN-only on $STUN_LISTEN_IP:3478"
+fi
+
 cat << "EOF" > /opt/genieacs/genieacs.env
 GENIEACS_CWMP_IP=0.0.0.0
 GENIEACS_CWMP_PORT=7547
@@ -2754,6 +2789,19 @@ for svc in cwmp nbi fs ui; do
   echo "genieacs-$svc: started"
 done
 
+# Start coturn (STUN server) if installed
+if [ -x /usr/bin/turnserver ] && [ -f /etc/turnserver.conf ]; then
+  pkill -x turnserver >/dev/null 2>&1 || true
+  echo "Starting turnserver (STUN)..."
+  nohup turnserver -c /etc/turnserver.conf >> /var/log/turnserver.log 2>&1 &
+  sleep 2
+  if pgrep -x turnserver >/dev/null 2>&1; then
+    echo "turnserver: started"
+  else
+    echo "WARN: turnserver failed to start; check /var/log/turnserver.log" >&2
+  fi
+fi
+
 echo "GenieACS services started successfully."
 EOF
 chmod +x /opt/genieacs/start.sh
@@ -2763,6 +2811,7 @@ cat << "EOF" > /opt/genieacs/stop.sh
 set -u
 pkill -f "genieacs-" >/dev/null 2>&1 || true
 pkill -x mongod >/dev/null 2>&1 || true
+pkill -x turnserver >/dev/null 2>&1 || true
 echo "GenieACS services stopped."
 EOF
 chmod +x /opt/genieacs/stop.sh
@@ -2850,7 +2899,7 @@ stop_keeper() {
 }
 
 stop_services() {
-  proot-distro login ubuntu -- bash -lc 'if [ -x /opt/genieacs/stop.sh ]; then /opt/genieacs/stop.sh; else pkill -f "genieacs-" >/dev/null 2>&1 || true; pkill -x mongod >/dev/null 2>&1 || true; fi' 2>/dev/null || true
+  proot-distro login ubuntu -- bash -lc 'if [ -x /opt/genieacs/stop.sh ]; then /opt/genieacs/stop.sh; else pkill -f "genieacs-" >/dev/null 2>&1 || true; pkill -x mongod >/dev/null 2>&1 || true; pkill -x turnserver >/dev/null 2>&1 || true; fi' 2>/dev/null || true
 }
 
 start_keeper() {
@@ -2873,6 +2922,76 @@ wait_port() {
   return 1
 }
 
+# UDP port check (for STUN) - use /proc/net/udp which is always available
+wait_udp_port() {
+  local port=$1
+  local port_hex=$(printf "%04X" "$port")
+  for i in $(seq 1 10); do
+    if grep -q ":$port_hex " /proc/net/udp 2>/dev/null; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+# STUN-only control actions
+stun_install() {
+  # __STUN_INSTALL_IP__ will be replaced by the Python side
+  proot-distro login ubuntu -- bash -lc '
+    STUN_LISTEN_IP="__STUN_INSTALL_IP__"
+    echo "Installing coturn (STUN server) for IP: $STUN_LISTEN_IP"
+    apt-get update && apt-get install -y coturn
+    if [ $? -ne 0 ]; then
+      echo "ERROR: Failed to install coturn" >&2
+      exit 1
+    fi
+    echo "coturn installed: $(command -v turnserver 2>/dev/null || echo \"not found\")"
+    
+    # Backup original config once
+    if [ ! -f /etc/turnserver.conf.backup ]; then
+      cp /etc/turnserver.conf /etc/turnserver.conf.backup 2>/dev/null || true
+      echo "Backed up original /etc/turnserver.conf"
+    fi
+    
+    # Write STUN-only config
+    cat > /etc/turnserver.conf << TURNEOF
+listening-ip=$STUN_LISTEN_IP
+listening-port=3478
+stun-only
+no-auth
+no-tcp
+no-tls
+no-dtls
+no-cli
+pidfile=/var/run/turnserver.pid
+log-file=/var/log/turnserver.log
+simple-log
+proc-user=root
+proc-group=root
+TURNEOF
+    echo "Written /etc/turnserver.conf for STUN-only on $STUN_LISTEN_IP:3478"
+    
+    # Start turnserver
+    pkill -x turnserver >/dev/null 2>&1 || true
+    nohup turnserver -c /etc/turnserver.conf >> /var/log/turnserver.log 2>&1 &
+    sleep 2
+    if pgrep -x turnserver >/dev/null 2>&1; then
+      echo "turnserver: started"
+      exit 0
+    else
+      echo "turnserver failed to start" >&2
+      exit 1
+    fi
+  ' 2>&1
+  return $?
+}
+
+stun_start() {
+  proot-distro login ubuntu -- bash -lc 'pkill -x turnserver >/dev/null 2>&1 || true; echo "turnserver stopped"' 2>&1
+  return $?
+}
+
 set +e
 case "$ACTION" in
   start|restart)
@@ -2892,6 +3011,47 @@ case "$ACTION" in
     stop_keeper
     echo "[proot] services stopped"
     rc=0
+    ;;
+  stun-start)
+    echo "[proot] starting turnserver (STUN)..."
+    if stun_start; then
+      echo "STUN server started"
+      rc=0
+    else
+      echo "ERROR: STUN server failed to start" >&2
+      rc=1
+    fi
+    ;;
+  stun-stop)
+    echo "[proot] stopping turnserver (STUN)..."
+    if stun_stop; then
+      echo "STUN server stopped"
+      rc=0
+    else
+      echo "ERROR: STUN server failed to stop" >&2
+      rc=1
+    fi
+    ;;
+  stun-restart)
+    echo "[proot] restarting turnserver (STUN)..."
+    stun_stop
+    if stun_start; then
+      echo "STUN server restarted"
+      rc=0
+    else
+      echo "ERROR: STUN server failed to restart" >&2
+      rc=1
+    fi
+    ;;
+  stun-install)
+    echo "[proot] installing coturn (STUN)..."
+    if stun_install; then
+      echo "STUN server installed and started"
+      rc=0
+    else
+      echo "ERROR: STUN server installation failed" >&2
+      rc=1
+    fi
     ;;
   *)
     echo "Unknown action: $ACTION" >&2
@@ -2997,6 +3157,13 @@ if has_ubuntu_container; then
     fi
   done
 
+  # UDP port check for STUN (3478) from host side (Termux) - use /proc/net/udp
+  if grep -q ":0D9E " /proc/net/udp 2>/dev/null; then
+    emit ubuntu_port_3478_udp ok "127.0.0.1:3478/UDP listening (STUN)"
+  else
+    emit ubuntu_port_3478_udp skip "STUN not installed or not listening on UDP 3478"
+  fi
+
   INNER='
 BT() {
   if command -v timeout >/dev/null 2>&1; then timeout "$@"; else shift; "$@"; fi
@@ -3026,6 +3193,12 @@ for s in cwmp nbi fs ui; do
     emit "ubuntu_bin_$b" fail "not found in PATH"
   fi
 done
+# Check for turnserver (coturn) binary
+if command -v turnserver >/dev/null 2>&1; then
+  emit ubuntu_bin_turnserver ok "$(command -v turnserver)"
+else
+  emit ubuntu_bin_turnserver skip "coturn not installed"
+fi
 if command -v npm >/dev/null 2>&1; then
   root=$(BT 15 npm root -g 2>/dev/null)
   if [ -n "$root" ] && [ -d "$root/genieacs" ]; then
@@ -3061,6 +3234,12 @@ fi
 if [ -x /opt/genieacs/start.sh ]; then emit ubuntu_start_script ok "/opt/genieacs/start.sh"; else emit ubuntu_start_script fail "missing or not executable"; fi
 if [ -f /opt/genieacs/genieacs.env ]; then emit ubuntu_env_file ok "/opt/genieacs/genieacs.env"; else emit ubuntu_env_file warn "missing (services may use defaults)"; fi
 if [ -d /data/db ]; then emit ubuntu_db_dir ok "/data/db"; else emit ubuntu_db_dir fail "missing MongoDB data directory /data/db"; fi
+# STUN config check
+if [ -f /etc/turnserver.conf ]; then
+  emit ubuntu_stun_config ok "/etc/turnserver.conf present"
+else
+  emit ubuntu_stun_config skip "no /etc/turnserver.conf (STUN not installed)"
+fi
 '
 
   # Expose the health log to the in-distro checks, then bound the whole login
@@ -3089,6 +3268,9 @@ log_write "HEALTH_DONE"
 class GenieDeviceRequest(BaseModel):
     serial: str = Field(..., min_length=1)
 
+class GenieProvisionRequest(BaseModel):
+    serial: str = Field(..., min_length=1)
+
 class GenieServiceRequest(BaseModel):
     serial: str = Field(..., min_length=1)
     action: str = Field(..., min_length=1)
@@ -3109,6 +3291,7 @@ class GenieRevertRequest(BaseModel):
     revert_bootstrap: bool = True
     revert_device_tweaks: bool = True
     remove_termux_packages: bool = True
+    revert_stun: bool = True
 
 
 def _termux_run(serial: str, script_path: str, log_name: str = "install.log", action_label: str = "", stage_name: str = "script.sh") -> dict[str, Any]:
@@ -3581,6 +3764,10 @@ _HEALTH_STATIC_LABELS = {
     "ubuntu_db_dir": "Ubuntu: MongoDB data dir /data/db",
     "ubuntu_procps": "Ubuntu: process tools (ps)",
     "ubuntu_proot_cli": "Ubuntu: proot login / in-distro checks",
+    "ubuntu_bin_turnserver": "Ubuntu binary: turnserver",
+    "ubuntu_run_turnserver": "Ubuntu process: turnserver",
+    "ubuntu_port_3478_udp": "Ubuntu port: 3478/UDP (STUN)",
+    "ubuntu_stun_config": "Ubuntu: STUN config",
 }
 
 
@@ -3604,7 +3791,7 @@ def _pc_service_checks(serial: str) -> list[dict[str, Any]]:
     These still work if Termux cannot run the health script (for example if the
     Termux app ignores ADB-injected keystrokes). Process detection here is
     authoritative: ADB runs outside every proot session, so it sees the real
-    mongod/genieacs processes even when a nested in-Termux `proot login` cannot.
+    mongod/genieacs/turnserver processes even when a nested in-Termux `proot login` cannot.
     """
     checks: list[dict[str, Any]] = []
     ports = (27017, 7547, 7557, 7567, 3000)
@@ -3636,6 +3823,45 @@ def _pc_service_checks(serial: str) -> list[dict[str, Any]]:
             "detail": f"127.0.0.1:{port} accepting connections" if present else f"127.0.0.1:{port} not accepting connections (checked via adb)",
         })
 
+    # UDP port check for STUN (3478) - use /proc/net/udp which is always available
+    udp_listening: set[int] = set()
+    try:
+        proc = adb_shell(serial, "cat /proc/net/udp 2>/dev/null || true", timeout=10)
+        for line in (proc.stdout or "").splitlines():
+            line = line.strip()
+            if not line or line.startswith("sl"):
+                continue  # skip header
+            fields = line.split()
+            if len(fields) < 2:
+                continue
+            # fields[1] is local_address in format "0100007F:0D9E" (little-endian hex IP:port)
+            local_addr = fields[1]
+            if ":" not in local_addr:
+                continue
+            port_hex = local_addr.split(":")[1]
+            try:
+                port = int(port_hex, 16)
+                udp_listening.add(port)
+            except ValueError:
+                pass
+    except Exception:
+        pass
+    if 3478 in udp_listening:
+        checks.append({
+            "id": "ubuntu_port_3478_udp",
+            "label": _health_label("ubuntu_port_3478_udp"),
+            "status": "ok",
+            "detail": "127.0.0.1:3478/UDP listening (STUN)",
+        })
+    else:
+        # STUN is optional; if not listening, mark as skip rather than fail
+        checks.append({
+            "id": "ubuntu_port_3478_udp",
+            "label": _health_label("ubuntu_port_3478_udp"),
+            "status": "skip",
+            "detail": "STUN not installed or UDP 3478 not listening",
+        })
+
     ps_text = ""
     try:
         proc = adb_shell(serial, "ps -A -o NAME,ARGS 2>/dev/null || ps -A 2>/dev/null || true", timeout=10)
@@ -3645,16 +3871,26 @@ def _pc_service_checks(serial: str) -> list[dict[str, Any]]:
     process_present = {
         "mongod": any("mongod" in ln for ln in ps_text.splitlines()),
         **{svc: any(f"genieacs-{svc}" in ln for ln in ps_text.splitlines()) for svc in ("cwmp", "nbi", "fs", "ui")},
+        "turnserver": any("turnserver" in ln for ln in ps_text.splitlines()),
     }
     for name, present in process_present.items():
         cid = "ubuntu_run_mongod" if name == "mongod" else f"ubuntu_run_{name}"
-        label_name = "mongod" if name == "mongod" else f"genieacs-{name}"
-        checks.append({
-            "id": cid,
-            "label": _health_label(cid),
-            "status": "ok" if present else "fail",
-            "detail": f"{label_name} process running" if present else f"{label_name} process not running",
-        })
+        label_name = "mongod" if name == "mongod" else f"genieacs-{name}" if name != "turnserver" else "turnserver"
+        if name == "turnserver":
+            # STUN is optional; if not running, mark as skip rather than fail
+            checks.append({
+                "id": cid,
+                "label": _health_label(cid),
+                "status": "ok" if present else "skip",
+                "detail": f"turnserver process running" if present else "turnserver not running (STUN optional)",
+            })
+        else:
+            checks.append({
+                "id": cid,
+                "label": _health_label(cid),
+                "status": "ok" if present else "fail",
+                "detail": f"{label_name} process running" if present else f"{label_name} process not running",
+            })
     return checks
 
 
@@ -3807,7 +4043,7 @@ def _health_work(serial: str) -> dict[str, Any]:
 
 
 @app.post("/api/genieacs/provision")
-async def api_genieacs_provision(payload: GenieDeviceRequest) -> dict[str, Any]:
+async def api_genieacs_provision(payload: GenieProvisionRequest) -> dict[str, Any]:
     serial = _need_device(payload.serial)
     def _work() -> dict[str, Any]:
         # Record original settings before applying tweaks so Revert can restore them exactly.
@@ -3825,9 +4061,12 @@ async def api_genieacs_provision(payload: GenieDeviceRequest) -> dict[str, Any]:
             except Exception:
                 pass
 
+        # Standard GenieACS install without STUN
+        install_script = INSTALL_GENIEACS_SH.replace('__INSTALL_STUN__', 'false').replace('__STUN_LISTEN_IP__', '127.0.0.1')
+
         TOOLS_DIR.mkdir(parents=True, exist_ok=True)
         script_file = TOOLS_DIR / "install_genieacs.sh"
-        script_file.write_text(INSTALL_GENIEACS_SH, encoding="utf-8", newline="\n")
+        script_file.write_text(install_script, encoding="utf-8", newline="\n")
         
         res = _termux_run(serial, str(script_file), log_name="install.log", action_label="install", stage_name="install.sh")
 
@@ -3839,6 +4078,7 @@ async def api_genieacs_provision(payload: GenieDeviceRequest) -> dict[str, Any]:
 
         if not res.get("ok", True):
             return {"ok": False, "error": res.get("error", "Failed to start Termux command"), "details": res}
+        
         return {"ok": True, "message": "Provisioning command dispatched to Termux. Keep Termux on-screen.", "result": res}
     return await asyncio.to_thread(_work)
 
@@ -3846,7 +4086,7 @@ async def api_genieacs_provision(payload: GenieDeviceRequest) -> dict[str, Any]:
 async def api_genieacs_service(payload: GenieServiceRequest) -> dict[str, Any]:
     serial = _need_device(payload.serial)
     action = payload.action
-    if action not in {"start", "stop", "restart"}:
+    if action not in {"start", "stop", "restart", "stun-start", "stun-stop", "stun-restart", "stun-install"}:
         raise HTTPException(status_code=400, detail="Invalid action")
     def _work() -> dict[str, Any]:
         TOOLS_DIR.mkdir(parents=True, exist_ok=True)
@@ -3866,6 +4106,359 @@ async def api_genieacs_forward(payload: GenieDeviceRequest) -> dict[str, Any]:
         for port in ("3000", "7547", "7557", "7567"):
             run_adb(["forward", f"tcp:{port}", f"tcp:{port}"], serial=serial)
         return {"ok": True}
+    return await asyncio.to_thread(_work)
+
+
+class GenieStunInstallRequest(BaseModel):
+    serial: str = Field(..., min_length=1)
+    stun_listen_ip: str | None = None  # auto-detect if not provided
+
+
+@app.post("/api/genieacs/install-stun")
+async def api_genieacs_install_stun(payload: GenieStunInstallRequest) -> dict[str, Any]:
+    """Install coturn (STUN server) in the Ubuntu PRoot alongside GenieACS."""
+    serial = _need_device(payload.serial)
+    
+    def _work() -> dict[str, Any]:
+        # Detect LAN IP for STUN if not provided
+        stun_listen_ip = payload.stun_listen_ip
+        if not stun_listen_ip:
+            ip_proc = adb_shell(serial, "ip -4 addr show wlan0 2>/dev/null || ip -4 addr show ap0 2>/dev/null || ip route get 1.1.1.1 2>/dev/null", timeout=10)
+            for line in (ip_proc.stdout or "").splitlines():
+                if "inet " in line:
+                    parts = line.strip().split()
+                    for idx, p in enumerate(parts):
+                        if p == "inet" and idx + 1 < len(parts):
+                            cand = parts[idx + 1].split("/")[0].strip()
+                            if _is_valid_ipv4(cand):
+                                stun_listen_ip = cand
+                                break
+                elif "src " in line:
+                    parts = line.strip().split()
+                    for idx, p in enumerate(parts):
+                        if p == "src" and idx + 1 < len(parts):
+                            cand = parts[idx + 1].strip()
+                            if _is_valid_ipv4(cand):
+                                stun_listen_ip = cand
+                                break
+                if stun_listen_ip:
+                    break
+        if not stun_listen_ip:
+            stun_listen_ip = "127.0.0.1"
+        
+        # Run the stun-install action through the control script
+        TOOLS_DIR.mkdir(parents=True, exist_ok=True)
+        script_file = TOOLS_DIR / "control_genieacs.sh"
+        full_control = CONTROL_GENIEACS_SH.replace('"$1"', "'stun-install'")
+        # Replace the STUN_LISTEN_IP in the control script for stun-install
+        full_control = full_control.replace('__STUN_INSTALL_IP__', stun_listen_ip)
+        script_file.write_text(full_control, encoding="utf-8", newline="\n")
+        res = _termux_run(serial, str(script_file), log_name="runtime.log", action_label="stun-install", stage_name="control.sh")
+        
+        if not res.get("ok", True):
+            return {"ok": False, "error": res.get("error", "Failed to start Termux command"), "details": res}
+        
+        return {"ok": True, "message": f"STUN server installation dispatched to Termux. STUN will listen on {stun_listen_ip}:3478/UDP.", "result": res, "stun_listen_ip": stun_listen_ip}
+    return await asyncio.to_thread(_work)
+
+
+# --- STUN / GenieACS NBI config helpers ---
+async def _genieacs_nbi_request(serial: str, method: str, path: str, body: str | None = None, auth: tuple[str, str] | None = None) -> dict[str, Any]:
+    """Make an HTTP request to GenieACS NBI (port 7557) via ADB forward.
+    
+    Runs inside Termux/ubuntu using curl, returns parsed JSON or raw text.
+    """
+    # Ensure NBI port is forwarded
+    try:
+        run_adb(["forward", "tcp:7557", "tcp:7557"], serial=serial, timeout=10)
+    except Exception:
+        pass
+    
+    # Use adb shell to run curl against localhost:7557
+    url = f"http://127.0.0.1:7557{path}"
+    curl_cmd = ["curl", "-s", "-X", method]
+    if auth:
+        curl_cmd += ["-u", f"{auth[0]}:{auth[1]}"]
+    if body:
+        curl_cmd += ["-H", "Content-Type: application/json", "-d", body]
+    curl_cmd.append(url)
+    
+    try:
+        proc = adb_shell(serial, " ".join(curl_cmd), timeout=15)
+        stdout = proc.stdout or ""
+        try:
+            return {"ok": True, "data": json.loads(stdout) if stdout else {}}
+        except json.JSONDecodeError:
+            return {"ok": True, "raw": stdout}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+@app.post("/api/genieacs/apply-stun-config")
+async def api_genieacs_apply_stun_config(payload: GenieDeviceRequest) -> dict[str, Any]:
+    """Apply STUN-related configuration to GenieACS via NBI and MongoDB.
+    
+    This is idempotent and safe to run multiple times.
+    """
+    serial = _need_device(payload.serial)
+    
+    def _work() -> dict[str, Any]:
+        results = []
+        
+        # 1. Set cwmp.udpConnectionRequestPort = 3478 in MongoDB config collection
+        # Capture original value first if not already captured
+        original_key = "cwmp.udpConnectionRequestPort"
+        state_dir = "/data/local/tmp/adb_toolbox_genieacs/state"
+        orig_val_file = f"{state_dir}/stun_orig_udp_port.txt"
+        
+        # Read original value if not already captured
+        check_orig_cmd = (
+            f"if [ ! -f {orig_val_file} ]; then "
+            f"proot-distro login ubuntu -- bash -lc 'mongosh --quiet genieacs --eval \"var doc = db.config.findOne({{'_id': '{original_key}'}}); print(doc ? doc.value : 'not_set')\" 2>/dev/null' > {orig_val_file} 2>&1; "
+            f"fi; cat {orig_val_file} 2>/dev/null"
+        )
+        try:
+            proc = adb_shell(serial, check_orig_cmd, timeout=15)
+            orig = (proc.stdout or "").strip()
+            if orig and orig != "not_set":
+                print(f"Captured original {original_key} = {orig}")
+        except Exception:
+            pass
+        
+        # Set the config key to 3478
+        set_cmd = (
+            f"proot-distro login ubuntu -- bash -lc 'mongosh --quiet genieacs --eval "
+            f"\"db.config.updateOne({{'_id': '{original_key}'}}, {{\\$set: {{value: \\\"3478\\\"}}}}, {{upsert: true}})\" 2>/dev/null' 2>&1"
+        )
+        try:
+            proc = adb_shell(serial, set_cmd, timeout=15)
+            results.append({"step": "set cwmp.udpConnectionRequestPort=3478", "ok": True, "output": proc.stdout})
+        except Exception as e:
+            results.append({"step": "set cwmp.udpConnectionRequestPort=3478", "ok": False, "error": str(e)})
+        
+        # Restart cwmp to pick up the change
+        restart_cmd = (
+            f"proot-distro login ubuntu -- bash -lc 'pkill -f genieacs-cwmp; sleep 1; "
+            f"nohup genieacs-cwmp > /var/log/genieacs/cwmp.log 2>&1 & sleep 2; "
+            f"pgrep -f genieacs-cwmp >/dev/null && echo cwmp_restarted || echo cwmp_failed' 2>&1"
+        )
+        try:
+            proc = adb_shell(serial, restart_cmd, timeout=15)
+            results.append({"step": "restart cwmp", "ok": "cwmp_restarted" in (proc.stdout or ""), "output": proc.stdout})
+        except Exception as e:
+            results.append({"step": "restart cwmp", "ok": False, "error": str(e)})
+        
+        # 2. Create/refresh provision "refresh_stun" via NBI
+        refresh_stun_script = '''// Read fresh values during each TR-069 session.
+const now = Date.now();
+const parameters = [
+  "Device.ManagementServer.STUNEnable",
+  "Device.ManagementServer.STUNServerAddress",
+  "Device.ManagementServer.STUNServerPort",
+  "Device.ManagementServer.UDPConnectionRequestAddress",
+  "Device.ManagementServer.ConnectionRequestUsername",
+  "Device.ManagementServer.ConnectionRequestPassword"
+];
+for (const parameter of parameters) {
+  declare(parameter, {value: now});
+}'''
+        
+        # Escape for JSON
+        import json as _json
+        refresh_body = _json.dumps({"name": "refresh_stun", "script": refresh_stun_script})
+        
+        # Try to create or update the provision
+        nbi_base = "http://127.0.0.1:7557"
+        
+        # First check if provision exists
+        check_prov = adb_shell(serial, f"curl -s {nbi_base}/provisions/refresh_stun 2>/dev/null", timeout=10)
+        prov_exists = "refresh_stun" in (check_prov.stdout or "")
+        
+        if prov_exists:
+            # Update existing
+            put_cmd = f"curl -s -X PUT {nbi_base}/provisions/refresh_stun -H 'Content-Type: application/json' -d {_json.dumps(refresh_body)} 2>&1"
+        else:
+            # Create new
+            put_cmd = f"curl -s -X POST {nbi_base}/provisions -H 'Content-Type: application/json' -d {_json.dumps(refresh_body)} 2>&1"
+        
+        try:
+            proc = adb_shell(serial, put_cmd, timeout=15)
+            results.append({"step": "provision refresh_stun", "ok": True, "output": proc.stdout[:500]})
+        except Exception as e:
+            results.append({"step": "provision refresh_stun", "ok": False, "error": str(e)})
+        
+        # 3. Create/refresh preset "refresh_stun" via NBI
+        preset_body = _json.dumps({
+            "name": "refresh_stun",
+            "weight": 0,
+            "channel": "default",
+            "events": {},
+            "precondition": "",
+            "configurations": [{"type": "provision", "name": "refresh_stun"}]
+        })
+        
+        check_preset = adb_shell(serial, f"curl -s {nbi_base}/presets/refresh_stun 2>/dev/null", timeout=10)
+        preset_exists = "refresh_stun" in (check_preset.stdout or "")
+        
+        if preset_exists:
+            put_preset_cmd = f"curl -s -X PUT {nbi_base}/presets/refresh_stun -H 'Content-Type: application/json' -d {_json.dumps(preset_body)} 2>&1"
+        else:
+            put_preset_cmd = f"curl -s -X POST {nbi_base}/presets -H 'Content-Type: application/json' -d {_json.dumps(preset_body)} 2>&1"
+        
+        try:
+            proc = adb_shell(serial, put_preset_cmd, timeout=15)
+            results.append({"step": "preset refresh_stun", "ok": True, "output": proc.stdout[:500]})
+        except Exception as e:
+            results.append({"step": "preset refresh_stun", "ok": False, "error": str(e)})
+        
+        return {"ok": True, "message": "STUN config applied to GenieACS", "steps": results}
+    
+    return await asyncio.to_thread(_work)
+
+
+# STUN binding test from PC side
+class GenieStunTestRequest(BaseModel):
+    serial: str = Field(..., min_length=1)
+    target_ip: str | None = None  # auto-detect phone LAN IP if not provided
+
+
+@app.post("/api/genieacs/test-stun")
+async def api_genieacs_test_stun(payload: GenieStunTestRequest) -> dict[str, Any]:
+    """Test STUN binding by sending a real STUN Binding Request to the phone's UDP 3478.
+    
+    Sends a 20-byte STUN Binding Request (type 0x0001, length 0, magic cookie 0x2112A442,
+    random 12-byte transaction id) and expects a Binding Success Response (0x0101)
+    with the same transaction id within 2 seconds.
+    """
+    serial = _need_device(payload.serial)
+    
+    def _work() -> dict[str, Any]:
+        # Get phone LAN IP if not provided
+        target_ip = payload.target_ip
+        if not target_ip:
+            ip_proc = adb_shell(serial, "ip -4 addr show wlan0 2>/dev/null || ip -4 addr show ap0 2>/dev/null || ip route get 1.1.1.1 2>/dev/null", timeout=10)
+            for line in (ip_proc.stdout or "").splitlines():
+                if "inet " in line:
+                    parts = line.strip().split()
+                    for idx, p in enumerate(parts):
+                        if p == "inet" and idx + 1 < len(parts):
+                            cand = parts[idx + 1].split("/")[0].strip()
+                            if _is_valid_ipv4(cand):
+                                target_ip = cand
+                                break
+                elif "src " in line:
+                    parts = line.strip().split()
+                    for idx, p in enumerate(parts):
+                        if p == "src" and idx + 1 < len(parts):
+                            cand = parts[idx + 1].strip()
+                            if _is_valid_ipv4(cand):
+                                target_ip = cand
+                                break
+                if target_ip:
+                    break
+        
+        if not target_ip:
+            return {"ok": False, "error": "Could not determine phone LAN IP for STUN test"}
+        
+        # Build STUN Binding Request
+        import socket
+        import struct
+        import random
+        import time
+        
+        # STUN message: 20 bytes header
+        # 0-1: Message Type (0x0001 = Binding Request)
+        # 2-3: Message Length (0 for binding request)
+        # 4-7: Magic Cookie (0x2112A442)
+        # 8-19: Transaction ID (12 random bytes)
+        msg_type = 0x0001
+        msg_length = 0
+        magic_cookie = 0x2112A442
+        transaction_id = random.randbytes(12)
+        
+        request = struct.pack("!HHI12s", msg_type, msg_length, magic_cookie, transaction_id)
+        
+        # Send UDP packet and wait for response
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.settimeout(2.0)
+        
+        try:
+            sock.sendto(request, (target_ip, 3478))
+            response, addr = sock.recvfrom(1024)
+            sock.close()
+            
+            # Parse response
+            if len(response) >= 20:
+                resp_type, resp_length, resp_magic, resp_tid = struct.unpack("!HHI12s", response[:20])
+                
+                if resp_tid == transaction_id:
+                    if resp_type == 0x0101:  # Binding Success Response
+                        # Parse XOR-MAPPED-ADDRESS attribute if present
+                        mapped_addr = "unknown"
+                        if len(response) > 20:
+                            # Simple attribute parsing for XOR-MAPPED-ADDRESS (0x0020)
+                            attr_offset = 20
+                            while attr_offset + 4 <= len(response):
+                                attr_type, attr_len = struct.unpack("!HH", response[attr_offset:attr_offset+4])
+                                if attr_type == 0x0020:  # XOR-MAPPED-ADDRESS
+                                    if attr_offset + 4 + attr_len <= len(response):
+                                        attr_val = response[attr_offset+4:attr_offset+4+attr_len]
+                                        if attr_len >= 8:
+                                            # family (1), port (2), address (4)
+                                            family, port, addr_bytes = struct.unpack("!xBH4s", attr_val[:8])
+                                            # XOR with magic cookie
+                                            port ^= (magic_cookie >> 16) & 0xFFFF
+                                            addr_xor = struct.unpack("!I", addr_bytes)[0] ^ magic_cookie
+                                            mapped_ip = socket.inet_ntoa(struct.pack("!I", addr_xor))
+                                            mapped_addr = f"{mapped_ip}:{port}"
+                                attr_offset += 4 + attr_len
+                                # Align to 4 bytes
+                                attr_offset = (attr_offset + 3) & ~3
+                        
+                        return {
+                            "ok": True,
+                            "message": f"STUN binding response OK (mapped address {mapped_addr})",
+                            "target_ip": target_ip,
+                            "mapped_address": mapped_addr,
+                            "response_type": hex(resp_type),
+                        }
+                    elif resp_type == 0x0111:  # Binding Error Response
+                        return {
+                            "ok": False,
+                            "error": f"STUN Binding Error Response (type 0x0111) from {addr[0]}:{addr[1]}",
+                            "target_ip": target_ip,
+                        }
+                    else:
+                        return {
+                            "ok": False,
+                            "error": f"Unexpected STUN response type 0x{resp_type:04x} from {addr[0]}:{addr[1]}",
+                            "target_ip": target_ip,
+                        }
+                else:
+                    return {
+                        "ok": False,
+                        "error": f"Transaction ID mismatch (received from {addr[0]}:{addr[1]})",
+                        "target_ip": target_ip,
+                    }
+            else:
+                return {
+                    "ok": False,
+                    "error": f"Response too short ({len(response)} bytes) from {addr[0]}:{addr[1]}",
+                    "target_ip": target_ip,
+                }
+        except socket.timeout:
+            return {
+                "ok": False,
+                "error": f"STUN test timeout: no response from {target_ip}:3478 within 2s. Phone not reachable on UDP 3478 from this PC; check same Wi-Fi/AP isolation.",
+                "target_ip": target_ip,
+            }
+        except Exception as e:
+            return {
+                "ok": False,
+                "error": f"STUN test error: {e}",
+                "target_ip": target_ip,
+            }
+    
     return await asyncio.to_thread(_work)
 
 
@@ -3964,6 +4557,26 @@ def _build_revert_script(req: GenieRevertRequest) -> str:
         ]
     else:
         lines += ['echo "[3/6] Skipping Termux bootstrap revert."']
+
+    if req.revert_stun:
+        lines += [
+            'echo "[4/6] Reverting STUN server (coturn)..."',
+            'if command -v proot-distro >/dev/null 2>&1; then',
+            "  proot-distro login ubuntu -- bash -lc 'pkill -x turnserver >/dev/null 2>&1 || true' 2>/dev/null || true",
+            'fi',
+            'pkill -x turnserver 2>/dev/null || true',
+            'if [ -f /etc/turnserver.conf.backup ]; then',
+            "  proot-distro login ubuntu -- bash -lc 'mv /etc/turnserver.conf.backup /etc/turnserver.conf' 2>/dev/null || true",
+            '  echo "Restored original /etc/turnserver.conf from backup"',
+            'else',
+            "  proot-distro login ubuntu -- bash -lc 'rm -f /etc/turnserver.conf' 2>/dev/null || true",
+            '  echo "Removed /etc/turnserver.conf (no backup found)"',
+            'fi',
+            "  proot-distro login ubuntu -- bash -lc 'apt-get remove -y coturn 2>/dev/null || true; apt-get autoremove -y 2>/dev/null || true' 2>/dev/null || true",
+            'echo "STUN server (coturn) reverted"',
+        ]
+    else:
+        lines += ['echo "[4/6] Skipping STUN revert."']
 
     if req.remove_termux_packages:
         lines += [
