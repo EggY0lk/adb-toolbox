@@ -164,6 +164,7 @@
         </div>
         <div class="flex flex-wrap gap-2">
           <button id="btn-stun-install" class="btn btn-primary text-xs" type="button">Install STUN</button>
+          <button id="btn-stun-reinstall" class="btn bg-amber-600 hover:bg-amber-500 text-white text-xs py-1.5 px-3 hidden" type="button">Reinstall STUN</button>
           <button id="btn-stun-start" class="btn bg-emerald-600 hover:bg-emerald-500 text-white text-xs py-1.5 px-3 hidden" type="button">Start</button>
           <button id="btn-stun-stop" class="btn bg-rose-600 hover:bg-rose-500 text-white text-xs py-1.5 px-3 hidden" type="button">Stop</button>
           <button id="btn-stun-restart" class="btn bg-amber-600 hover:bg-amber-500 text-white text-xs py-1.5 px-3 hidden" type="button">Restart</button>
@@ -594,6 +595,7 @@ declare("<prefix>ManagementServer.STUNServerPort", {value: Date.now()}, {value: 
             text.textContent = 'Running';
             text.className = 'text-xs text-emerald-300';
             $('btn-stun-install').classList.add('hidden');
+            $('btn-stun-reinstall').classList.remove('hidden');
             $('btn-stun-start').classList.add('hidden');
             $('btn-stun-stop').classList.remove('hidden');
             $('btn-stun-restart').classList.remove('hidden');
@@ -602,6 +604,7 @@ declare("<prefix>ManagementServer.STUNServerPort", {value: Date.now()}, {value: 
             text.textContent = 'Installed (stopped)';
             text.className = 'text-xs text-amber-300';
             $('btn-stun-install').classList.add('hidden');
+            $('btn-stun-reinstall').classList.remove('hidden');
             $('btn-stun-start').classList.remove('hidden');
             $('btn-stun-stop').classList.add('hidden');
             $('btn-stun-restart').classList.add('hidden');
@@ -629,6 +632,7 @@ declare("<prefix>ManagementServer.STUNServerPort", {value: Date.now()}, {value: 
           text.textContent = 'Not installed';
           text.className = 'text-xs text-slate-400';
           $('btn-stun-install').classList.remove('hidden');
+          $('btn-stun-reinstall').classList.add('hidden');
           $('btn-stun-start').classList.add('hidden');
           $('btn-stun-stop').classList.add('hidden');
           $('btn-stun-restart').classList.add('hidden');
@@ -663,7 +667,12 @@ declare("<prefix>ManagementServer.STUNServerPort", {value: Date.now()}, {value: 
           });
           if (!ok) throw new Error((data && (data.error || data.detail)) || 'save failed');
           if (status) status.textContent = value ? 'Saved — advertised to CPEs' : 'Saved — using phone LAN IP';
-          showToast(value ? 'STUN public IP saved: ' + value : 'STUN public IP cleared; using LAN IP', 4000);
+          showToast(
+            value
+              ? 'STUN public IP saved: ' + value + '. Press Apply GenieACS Config to update set_stun.'
+              : 'STUN public IP cleared; using LAN IP.',
+            5000
+          );
           await refreshStunStatus();
         } catch (e) {
           if (status) status.textContent = 'Save failed';
@@ -698,6 +707,32 @@ declare("<prefix>ManagementServer.STUNServerPort", {value: Date.now()}, {value: 
           }
         } catch (e) {
           showToast('STUN install error: ' + (e && e.message ? e.message : e), 5000);
+        }
+      });
+
+      $('btn-stun-reinstall').addEventListener('click', async () => {
+        if (!selectedSerial) { showToast('Select a device first', 2000); return; }
+        showToast('Reinstalling STUN server… keep Termux visible.', 5000);
+        try {
+          const { ok, data } = await api('/api/genieacs/install-stun', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ serial: selectedSerial })
+          });
+          showManualCommand(data);
+          if (ok) {
+            showToast(data.message || 'STUN reinstall command sent to Termux', 5000);
+            activeLogType = 'runtime';
+            $('log-type-runtime').className = 'px-3 py-1 bg-blue-600 text-white';
+            $('log-type-install').className = 'px-3 py-1 bg-slate-800 text-slate-300 rounded-l';
+            $('log-type-revert').className = 'px-3 py-1 bg-slate-800 text-slate-300 rounded-r';
+            connectLogStream();
+            await refreshStunStatus();
+          } else {
+            showToast('STUN reinstall failed: ' + (data && (data.error || data.detail) || 'unknown'), 5000);
+          }
+        } catch (e) {
+          showToast('STUN reinstall error: ' + (e && e.message ? e.message : e), 5000);
         }
       });
       $('btn-stun-start').addEventListener('click', () => controlStun('start'));

@@ -4414,6 +4414,53 @@ for (const parameter of parameters) {
         except Exception as e:
             _record(step, "", error=e)
 
+        # 4. Admin > Provisions: set_stun (pushes public STUN address to CPEs)
+        public_ip = _stun_public_ip()
+        if not public_ip:
+            results.append({
+                "step": "provision set_stun",
+                "ok": False,
+                "error": "Set the STUN public IP first",
+            })
+        else:
+            set_stun_script = (
+                'const now = Date.now();\n'
+                'declare("Device.ManagementServer.STUNEnable", {value: now}, {value: true});\n'
+                'declare("Device.ManagementServer.STUNServerAddress", {value: now}, {value: '
+                + json.dumps(public_ip)
+                + '});\n'
+                'declare("Device.ManagementServer.STUNServerPort", {value: now}, {value: 3478});\n'
+            )
+            provision_js = (
+                'db.provisions.replaceOne('
+                '{_id: "set_stun"}, '
+                '{_id: "set_stun", script: ' + json.dumps(set_stun_script) + '}, '
+                '{upsert: true}); '
+                'var prov = db.provisions.findOne({_id: "set_stun"}); '
+                'print("PROVISION=" + (prov && prov.script && prov.script.indexOf("STUNServerAddress") >= 0 ? "ok" : "MISSING"));'
+            )
+            step = "provision set_stun"
+            try:
+                _record(step, "PROVISION=ok", _run_mongo(provision_js))
+            except Exception as e:
+                _record(step, "", error=e)
+
+        # 5. Admin > Presets: set_stun runs provision set_stun every session
+        preset_js = (
+            'db.presets.replaceOne('
+            '{_id: "set_stun"}, '
+            '{_id: "set_stun", weight: 0, channel: "default", events: {}, '
+            'precondition: "", configurations: [{type: "provision", name: "set_stun"}]}, '
+            '{upsert: true}); '
+            'var preset = db.presets.findOne({_id: "set_stun"}); '
+            'print("PRESET=" + (preset && preset.configurations && preset.configurations.length ? "ok" : "MISSING"));'
+        )
+        step = "preset set_stun"
+        try:
+            _record(step, "PRESET=ok", _run_mongo(preset_js))
+        except Exception as e:
+            _record(step, "", error=e)
+
         failed = [r["step"] for r in results if not r.get("ok")]
         if failed:
             return {
