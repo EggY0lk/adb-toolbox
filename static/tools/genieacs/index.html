@@ -135,8 +135,8 @@
         <div class="flex flex-wrap items-center justify-between gap-4">
           <div>
             <div class="eyebrow">02b · STUN Server</div>
-            <h2 class="text-sm font-semibold text-white">STUN Server (coturn) — UDP 3478</h2>
-            <p class="text-[11px] text-slate-400 mt-0.5">Runs alongside GenieACS in Ubuntu PRoot. CPEs must reach <span id="stun-lan-ip" class="font-mono text-cyan-300">—</span>:3478/UDP directly on the same Wi-Fi; ADB forward cannot carry UDP.</p>
+            <h2 class="text-sm font-semibold text-white">STUN Server (Python) — UDP 3478</h2>
+            <p class="text-[11px] text-slate-400 mt-0.5">Runs in Termux alongside GenieACS. CPEs must reach <span id="stun-lan-ip" class="font-mono text-cyan-300">—</span>:3478/UDP directly on the same Wi-Fi; ADB forward cannot carry UDP.</p>
           </div>
           <div class="flex items-center gap-2">
             <span id="stun-status-dot" class="w-2.5 h-2.5 rounded-full bg-slate-600" title="Not installed"></span>
@@ -161,7 +161,7 @@
           </label>
         </div>
         <div class="flex flex-wrap gap-2">
-          <button id="btn-stun-install" class="btn btn-primary text-xs" type="button">Install coturn</button>
+          <button id="btn-stun-install" class="btn btn-primary text-xs" type="button">Install STUN</button>
           <button id="btn-stun-start" class="btn bg-emerald-600 hover:bg-emerald-500 text-white text-xs py-1.5 px-3 hidden" type="button">Start</button>
           <button id="btn-stun-stop" class="btn bg-rose-600 hover:bg-rose-500 text-white text-xs py-1.5 px-3 hidden" type="button">Stop</button>
           <button id="btn-stun-restart" class="btn bg-amber-600 hover:bg-amber-500 text-white text-xs py-1.5 px-3 hidden" type="button">Restart</button>
@@ -195,7 +195,7 @@ for (const parameter of parameters) {
   declare(parameter, {value: now});
 }</code></pre>
 
-<b>Admin &gt; Presets</b> → new preset <code class="text-cyan-300">refresh_stun</code>:
+<b>Admin &gt; Presets</b> → new preset <code class="text-cyan-300">stun_refresh</code>:
 <pre class="mt-1 text-slate-300"><code class="text-emerald-300">{ "weight": 0, "channel": "default", "events": {}, "precondition": "", "configurations": [{ "type": "provision", "name": "refresh_stun" }] }</code></pre>
 
 <b>Optional: push STUN settings to devices</b> (provision <code class="text-cyan-300">set_stun</code> + preset <code class="text-cyan-300">set_stun</code>):
@@ -563,11 +563,13 @@ declare("<prefix>ManagementServer.STUNServerPort", {value: Date.now()}, {value: 
         if (!ok || !data) return;
         
         const checks = data.checks || [];
-        const binTurn = checks.find(c => c.id === 'ubuntu_bin_turnserver');
-        const runTurn = checks.find(c => c.id === 'ubuntu_run_turnserver');
+        const scriptCheck = checks.find(c => c.id === 'termux_stun_script');
+        const runTurn = checks.find(c => c.id === 'ubuntu_run_stun_server');
         const portUdp = checks.find(c => c.id === 'ubuntu_port_3478_udp');
         const configCheck = checks.find(c => c.id === 'ubuntu_stun_config');
-        const udpPortCheck = checks.find(c => c.id === 'ubuntu_port_3478_udp');
+        const installed = (scriptCheck && scriptCheck.status === 'ok')
+          || (runTurn && runTurn.status === 'ok')
+          || (portUdp && portUdp.status === 'ok');
         
         const dot = $('stun-status-dot');
         const text = $('stun-status-text');
@@ -584,7 +586,7 @@ declare("<prefix>ManagementServer.STUNServerPort", {value: Date.now()}, {value: 
           manualIp.textContent = statusResp.data.lan_ip;
         }
         
-        if (binTurn && binTurn.status === 'ok') {
+        if (installed) {
           // STUN is installed - hide IP input row
           ipRow.classList.add('hidden');
           if (runTurn && runTurn.status === 'ok') {
@@ -606,7 +608,8 @@ declare("<prefix>ManagementServer.STUNServerPort", {value: Date.now()}, {value: 
           }
           
           if (portUdp && portUdp.status === 'ok') {
-            listenAddr.textContent = '127.0.0.1:3478/UDP';
+            const shownIp = (lanIpEl.textContent && lanIpEl.textContent !== '—') ? lanIpEl.textContent : '0.0.0.0';
+            listenAddr.textContent = shownIp + ':3478/UDP';
             listenAddr.className = 'font-mono text-emerald-300';
           } else {
             listenAddr.textContent = 'Not listening on UDP 3478';
@@ -645,7 +648,7 @@ declare("<prefix>ManagementServer.STUNServerPort", {value: Date.now()}, {value: 
         if (!selectedSerial) { showToast('Select a device first', 2000); return; }
         const ipInput = $('provision-stun-ip');
         const stunIp = ipInput && ipInput.value ? ipInput.value : null;
-        showToast('Installing coturn (STUN server)… keep Termux visible.', 5000);
+        showToast('Installing STUN server… keep Termux visible.', 5000);
         try {
           const { ok, data } = await api('/api/genieacs/install-stun', {
             method: 'POST',
@@ -704,7 +707,7 @@ declare("<prefix>ManagementServer.STUNServerPort", {value: Date.now()}, {value: 
 
       $('btn-stun-apply-config').addEventListener('click', async () => {
         if (!selectedSerial) { showToast('Select a device first', 2000); return; }
-        showToast('Applying STUN config to GenieACS via NBI...', 5000);
+        showToast('Applying STUN config to GenieACS…', 5000);
         try {
           const { ok, data } = await api('/api/genieacs/apply-stun-config', {
             method: 'POST',
@@ -712,7 +715,8 @@ declare("<prefix>ManagementServer.STUNServerPort", {value: Date.now()}, {value: 
             body: JSON.stringify({ serial: selectedSerial })
           });
           if (ok && data) {
-            showToast('STUN config applied: ' + (data.message || 'ok'), 5000);
+            const allOk = data.ok !== false;
+            showToast((allOk ? 'STUN config applied: ' : 'STUN config failed: ') + (data.message || (allOk ? 'ok' : 'unknown')), allOk ? 5000 : 8000);
             if (data.steps) {
               let log = 'STUN config steps:\n';
               for (const step of data.steps) {

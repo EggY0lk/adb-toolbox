@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import csv
 import io
 import ipaddress
@@ -3200,6 +3201,17 @@ elif BT 3 bash -c "echo > /dev/tcp/127.0.0.1/27017" >/dev/null 2>&1; then
 else
   emit ubuntu_mongo_ping fail "MongoDB not reachable on 127.0.0.1:27017"
 fi
+# STUN config in GenieACS Admin > Config: cwmp.udpConnectionRequestPort = 3478
+if command -v mongosh >/dev/null 2>&1; then
+  stun_port=$(BT 10 mongosh --quiet --host 127.0.0.1 --port 27017 genieacs --eval "var d=db.config.findOne({_id: \"cwmp.udpConnectionRequestPort\"}); print(d ? d.value : \"\")" 2>/dev/null | tr -d "[:space:]")
+  if [ "$stun_port" = "3478" ]; then
+    emit ubuntu_stun_config ok "cwmp.udpConnectionRequestPort=3478"
+  elif [ -n "$stun_port" ]; then
+    emit ubuntu_stun_config warn "cwmp.udpConnectionRequestPort=$stun_port (expected 3478)"
+  else
+    emit ubuntu_stun_config warn "cwmp.udpConnectionRequestPort not set (click Apply GenieACS Config)"
+  fi
+fi
 if [ -x /opt/genieacs/start.sh ]; then emit ubuntu_start_script ok "/opt/genieacs/start.sh"; else emit ubuntu_start_script fail "missing or not executable"; fi
 if [ -f /opt/genieacs/genieacs.env ]; then emit ubuntu_env_file ok "/opt/genieacs/genieacs.env"; else emit ubuntu_env_file warn "missing (services may use defaults)"; fi
 if [ -d /data/db ]; then emit ubuntu_db_dir ok "/data/db"; else emit ubuntu_db_dir fail "missing MongoDB data directory /data/db"; fi
@@ -4179,52 +4191,61 @@ async def api_genieacs_apply_stun_config(payload: GenieDeviceRequest) -> dict[st
     serial = _need_device(payload.serial)
     
     def _work() -> dict[str, Any]:
-        results = []
-        
-        # 1. Set cwmp.udpConnectionRequestPort = 3478 in MongoDB config collection
-        # Capture original value first if not already captured
-        original_key = "cwmp.udpConnectionRequestPort"
-        state_dir = "/data/local/tmp/adb_toolbox_genieacs/state"
-        orig_val_file = f"{state_dir}/stun_orig_udp_port.txt"
-        
-        # Read original value if not already captured
-        check_orig_cmd = (
-            f"if [ ! -f {orig_val_file} ]; then "
-            f"proot-distro login ubuntu -- bash -lc 'mongosh --quiet genieacs --eval \"var doc = db.config.findOne({{'_id': '{original_key}'}}); print(doc ? doc.value : 'not_set')\" 2>/dev/null' > {orig_val_file} 2>&1; "
-            f"fi; cat {orig_val_file} 2>/dev/null"
+        results: list[dict[str, Any]] = []
+
+        def _run_mongo(js: str, timeout: int = 45) -> dict[str, Any]:
+            """Run a mongosh script inside the Ubuntu proot.
+
+            The script is base64-encoded so quotes, `$set` and other characters
+            survive the nested adb -> Termux -> proot -> bash layers intact.
+            """
+            encoded = base64.b64encode(js.encode("utf-8")).decode("ascii")
+            remote = "/tmp/adb_toolbox_stun_config.js"
+            # proot-distro only exists inside Termux, so run it through `run-as`
+            # with Termux's PATH instead of the Android shell's PATH.
+            cmd = (
+                "run-as com.termux env "
+                "PATH=/data/data/com.termux/files/usr/bin:/system/bin "
+                "/data/data/com.termux/files/usr/bin/proot-distro login ubuntu "
+                "-- bash --noprofile --norc -c "
+                f"\"echo {encoded} | base64 -d > {remote} && mongosh --quiet genieacs {remote}\""
+            )
+            proc = adb_shell(serial, cmd, timeout=timeout)
+            return {
+                "stdout": (proc.stdout or "").strip(),
+                "stderr": (proc.stderr or "").strip(),
+                "returncode": proc.returncode,
+            }
+
+        def _record(step: str, marker: str, res: dict[str, Any] | None = None, error: Exception | None = None) -> None:
+            if error is not None:
+                results.append({"step": step, "ok": False, "error": str(error)})
+                return
+            assert res is not None
+            out = res["stdout"]
+            ok = marker in out
+            results.append({
+                "step": step,
+                "ok": ok,
+                "output": out if ok else None,
+                "error": None if ok else (out or res["stderr"] or "value not confirmed in MongoDB"),
+            })
+
+        # 1. Admin > Config listing: cwmp.udpConnectionRequestPort = 3478
+        config_js = (
+            'db.config.updateOne('
+            '{_id: "cwmp.udpConnectionRequestPort"}, '
+            '{$set: {value: "3478"}}, {upsert: true}); '
+            'var cfg = db.config.findOne({_id: "cwmp.udpConnectionRequestPort"}); '
+            'print("CWMP_UDP_PORT=" + (cfg && cfg.value !== undefined ? String(cfg.value) : "MISSING"));'
         )
+        step = "config cwmp.udpConnectionRequestPort=3478"
         try:
-            proc = adb_shell(serial, check_orig_cmd, timeout=15)
-            orig = (proc.stdout or "").strip()
-            if orig and orig != "not_set":
-                print(f"Captured original {original_key} = {orig}")
-        except Exception:
-            pass
-        
-        # Set the config key to 3478
-        set_cmd = (
-            f"proot-distro login ubuntu -- bash -lc 'mongosh --quiet genieacs --eval "
-            f"\"db.config.updateOne({{'_id': '{original_key}'}}, {{\\$set: {{value: \\\"3478\\\"}}}}, {{upsert: true}})\" 2>/dev/null' 2>&1"
-        )
-        try:
-            proc = adb_shell(serial, set_cmd, timeout=15)
-            results.append({"step": "set cwmp.udpConnectionRequestPort=3478", "ok": True, "output": proc.stdout})
+            _record(step, "CWMP_UDP_PORT=3478", _run_mongo(config_js))
         except Exception as e:
-            results.append({"step": "set cwmp.udpConnectionRequestPort=3478", "ok": False, "error": str(e)})
-        
-        # Restart cwmp to pick up the change
-        restart_cmd = (
-            f"proot-distro login ubuntu -- bash -lc 'pkill -f genieacs-cwmp; sleep 1; "
-            f"nohup genieacs-cwmp > /var/log/genieacs/cwmp.log 2>&1 & sleep 2; "
-            f"pgrep -f genieacs-cwmp >/dev/null && echo cwmp_restarted || echo cwmp_failed' 2>&1"
-        )
-        try:
-            proc = adb_shell(serial, restart_cmd, timeout=15)
-            results.append({"step": "restart cwmp", "ok": "cwmp_restarted" in (proc.stdout or ""), "output": proc.stdout})
-        except Exception as e:
-            results.append({"step": "restart cwmp", "ok": False, "error": str(e)})
-        
-        # 2. Create/refresh provision "refresh_stun" via NBI
+            _record(step, "", error=e)
+
+        # 2. Admin > Provisions: refresh_stun (exact script from the STUN guide)
         refresh_stun_script = '''// Read fresh values during each TR-069 session.
 const now = Date.now();
 const parameters = [
@@ -4238,57 +4259,49 @@ const parameters = [
 for (const parameter of parameters) {
   declare(parameter, {value: now});
 }'''
-        
-        # Escape for JSON
-        import json as _json
-        refresh_body = _json.dumps({"name": "refresh_stun", "script": refresh_stun_script})
-        
-        # Try to create or update the provision
-        nbi_base = "http://127.0.0.1:7557"
-        
-        # First check if provision exists
-        check_prov = adb_shell(serial, f"curl -s {nbi_base}/provisions/refresh_stun 2>/dev/null", timeout=10)
-        prov_exists = "refresh_stun" in (check_prov.stdout or "")
-        
-        if prov_exists:
-            # Update existing
-            put_cmd = f"curl -s -X PUT {nbi_base}/provisions/refresh_stun -H 'Content-Type: application/json' -d {_json.dumps(refresh_body)} 2>&1"
-        else:
-            # Create new
-            put_cmd = f"curl -s -X POST {nbi_base}/provisions -H 'Content-Type: application/json' -d {_json.dumps(refresh_body)} 2>&1"
-        
+        provision_js = (
+            'db.provisions.replaceOne('
+            '{_id: "refresh_stun"}, '
+            '{_id: "refresh_stun", script: ' + json.dumps(refresh_stun_script) + '}, '
+            '{upsert: true}); '
+            'var prov = db.provisions.findOne({_id: "refresh_stun"}); '
+            'print("PROVISION=" + (prov && prov.script && prov.script.indexOf("STUNEnable") >= 0 ? "ok" : "MISSING"));'
+        )
+        step = "provision refresh_stun"
         try:
-            proc = adb_shell(serial, put_cmd, timeout=15)
-            results.append({"step": "provision refresh_stun", "ok": True, "output": proc.stdout[:500]})
+            _record(step, "PROVISION=ok", _run_mongo(provision_js))
         except Exception as e:
-            results.append({"step": "provision refresh_stun", "ok": False, "error": str(e)})
-        
-        # 3. Create/refresh preset "refresh_stun" via NBI
-        preset_body = _json.dumps({
-            "name": "refresh_stun",
-            "weight": 0,
-            "channel": "default",
-            "events": {},
-            "precondition": "",
-            "configurations": [{"type": "provision", "name": "refresh_stun"}]
-        })
-        
-        check_preset = adb_shell(serial, f"curl -s {nbi_base}/presets/refresh_stun 2>/dev/null", timeout=10)
-        preset_exists = "refresh_stun" in (check_preset.stdout or "")
-        
-        if preset_exists:
-            put_preset_cmd = f"curl -s -X PUT {nbi_base}/presets/refresh_stun -H 'Content-Type: application/json' -d {_json.dumps(preset_body)} 2>&1"
-        else:
-            put_preset_cmd = f"curl -s -X POST {nbi_base}/presets -H 'Content-Type: application/json' -d {_json.dumps(preset_body)} 2>&1"
-        
+            _record(step, "", error=e)
+
+        # 3. Admin > Presets: stun_refresh runs provision refresh_stun every session
+        preset_js = (
+            'db.presets.replaceOne('
+            '{_id: "stun_refresh"}, '
+            '{_id: "stun_refresh", weight: 0, channel: "default", events: {}, '
+            'precondition: "", configurations: [{type: "provision", name: "refresh_stun"}]}, '
+            '{upsert: true}); '
+            'var preset = db.presets.findOne({_id: "stun_refresh"}); '
+            'print("PRESET=" + (preset && preset.configurations && preset.configurations.length ? "ok" : "MISSING"));'
+        )
+        step = "preset stun_refresh"
         try:
-            proc = adb_shell(serial, put_preset_cmd, timeout=15)
-            results.append({"step": "preset refresh_stun", "ok": True, "output": proc.stdout[:500]})
+            _record(step, "PRESET=ok", _run_mongo(preset_js))
         except Exception as e:
-            results.append({"step": "preset refresh_stun", "ok": False, "error": str(e)})
-        
-        return {"ok": True, "message": "STUN config applied to GenieACS", "steps": results}
-    
+            _record(step, "", error=e)
+
+        failed = [r["step"] for r in results if not r.get("ok")]
+        if failed:
+            return {
+                "ok": False,
+                "message": "STUN config applied with errors: " + ", ".join(failed),
+                "steps": results,
+            }
+        return {
+            "ok": True,
+            "message": "STUN config applied to GenieACS (config, provision, preset).",
+            "steps": results,
+        }
+
     return await asyncio.to_thread(_work)
 
 
@@ -4460,6 +4473,22 @@ def _build_revert_script(req: GenieRevertRequest) -> str:
         'echo "Log file: $LOG"',
         'echo "Releasing Termux wake lock (if held)..."; termux-wake-unlock 2>/dev/null || true',
     ]
+
+    if req.revert_stun:
+        # Remove the GenieACS-side STUN config/provision/preset before services
+        # are stopped (MongoDB must still be running). The JS is base64-encoded
+        # so it cannot be mangled by the nested Termux/proot shell layers.
+        stun_cleanup_b64 = (
+            "ZGIuY29uZmlnLmRlbGV0ZU9uZSh7X2lkOiAiY3dtcC51ZHBDb25uZWN0aW9uUmVxdWVzdFBvcnQifSk7"
+            "IGRiLnByb3Zpc2lvbnMuZGVsZXRlT25lKHtfaWQ6ICJyZWZyZXNoX3N0dW4ifSk7"
+            "IGRiLnByZXNldHMuZGVsZXRlT25lKHtfaWQ6ICJzdHVuX3JlZnJlc2gifSk7"
+        )
+        lines += [
+            'echo "Removing GenieACS STUN config/provision/preset (best effort)..."',
+            'if command -v proot-distro >/dev/null 2>&1; then',
+            f'  proot-distro login ubuntu -- bash -lc "echo {stun_cleanup_b64} | base64 -d > /tmp/adb_toolbox_stun_cleanup.js && mongosh --quiet genieacs /tmp/adb_toolbox_stun_cleanup.js" 2>/dev/null || echo "WARN: could not remove GenieACS STUN config (GenieACS may be stopped/uninstalled)."',
+            'fi',
+        ]
 
     if req.stop_services:
         lines += [
