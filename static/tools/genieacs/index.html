@@ -130,13 +130,13 @@
         </div>
       </section>
 
-      <!-- STUN Server (coturn) -->
+      <!-- STUN Server (GenieACS Native) -->
       <section class="card p-4 sm:p-5 space-y-4 border-cyan-500/20">
         <div class="flex flex-wrap items-center justify-between gap-4">
           <div>
             <div class="eyebrow">02b · STUN Server</div>
-            <h2 class="text-sm font-semibold text-white">STUN Server (Python) — UDP 3478</h2>
-            <p class="text-[11px] text-slate-400 mt-0.5">Runs in Termux alongside GenieACS. CPEs must reach <span id="stun-lan-ip" class="font-mono text-cyan-300">—</span>:3478/UDP <span id="stun-reach-note">directly on the same Wi-Fi</span>; ADB forward cannot carry UDP.</p>
+            <h2 class="text-sm font-semibold text-white">GenieACS Native STUN — UDP 3478</h2>
+            <p class="text-[11px] text-slate-400 mt-0.5">Built into genieacs-cwmp on UDP 3478. CPEs auto-discover the STUN host from ManagementServer.URL. ADB forward cannot carry UDP.</p>
           </div>
           <div class="flex items-center gap-2">
             <span id="stun-status-dot" class="w-2.5 h-2.5 rounded-full bg-slate-600" title="Checking…"></span>
@@ -163,8 +163,8 @@
           <span id="stun-public-ip-status" class="text-[10px] text-slate-500"></span>
         </div>
         <div class="flex flex-wrap gap-2">
-          <button id="btn-stun-install" class="btn btn-primary text-xs" type="button">Install STUN</button>
-          <button id="btn-stun-reinstall" class="btn bg-amber-600 hover:bg-amber-500 text-white text-xs py-1.5 px-3 hidden" type="button">Reinstall STUN</button>
+          <button id="btn-stun-install" class="btn btn-primary text-xs" type="button">Enable Native STUN</button>
+          <button id="btn-stun-reinstall" class="btn bg-amber-600 hover:bg-amber-500 text-white text-xs py-1.5 px-3 hidden" type="button">Re-enable Native STUN</button>
           <button id="btn-stun-start" class="btn bg-emerald-600 hover:bg-emerald-500 text-white text-xs py-1.5 px-3 hidden" type="button">Start</button>
           <button id="btn-stun-stop" class="btn bg-rose-600 hover:bg-rose-500 text-white text-xs py-1.5 px-3 hidden" type="button">Stop</button>
           <button id="btn-stun-restart" class="btn bg-amber-600 hover:bg-amber-500 text-white text-xs py-1.5 px-3 hidden" type="button">Restart</button>
@@ -602,7 +602,7 @@ for (const p of prefixes) {
 
         if (advertiseIp) {
           lanIpEl.textContent = advertiseIp;
-          manualIp.textContent = advertiseIp;
+          if (manualIp) manualIp.textContent = advertiseIp;
         }
         if (reachNote) {
           reachNote.textContent = data.public_ip

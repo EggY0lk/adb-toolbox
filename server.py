@@ -4281,6 +4281,7 @@ async def api_genieacs_stun_status(serial: str) -> dict[str, Any]:
             "script": stun_env_ok,
             "running": cwmp_running,
             "listening": listening,
+            "udp_port": 3478 if listening else None,
             "configured": configured,
             "lan_ip": lan_ip,
             "public_ip": public_ip,
@@ -4461,7 +4462,9 @@ for (const p of prefixes) {
 # STUN binding test from PC side
 class GenieStunTestRequest(BaseModel):
     serial: str = Field(..., min_length=1)
-    target_ip: str | None = None  # auto-detect phone LAN IP if not provided
+    target_ip: str | None = None  # explicit target IP/host for the STUN probe
+    ip: str | None = None  # alias for target_ip
+    host: str | None = None  # alias for target_ip
 
 
 @app.post("/api/genieacs/test-stun")
@@ -4476,7 +4479,9 @@ async def api_genieacs_test_stun(payload: GenieStunTestRequest) -> dict[str, Any
     
     def _work() -> dict[str, Any]:
         # Prefer the optional public/WAN IP so the probe matches what CPEs use.
-        target_ip = payload.target_ip
+        # Accept target_ip / ip / host; fall back to configured public IP,
+        # then the phone's detected LAN IP.
+        target_ip = payload.target_ip or payload.ip or payload.host
         public_ip = _stun_public_ip()
         using_public = False
         if not target_ip and public_ip:
@@ -4504,9 +4509,9 @@ async def api_genieacs_test_stun(payload: GenieStunTestRequest) -> dict[str, Any
                                 break
                 if target_ip:
                     break
-        
+
         if not target_ip:
-            return {"ok": False, "error": "Could not determine phone LAN IP for STUN test"}
+            return {"ok": False, "error": "Could not determine STUN target IP (set STUN public IP or ensure phone has a LAN IP)"}
         
         # Build STUN Binding Request
         import socket
