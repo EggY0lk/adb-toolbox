@@ -4142,11 +4142,14 @@ async def api_genieacs_install_stun(payload: GenieStunInstallRequest) -> dict[st
         if not stun_listen_ip:
             stun_listen_ip = "127.0.0.1"
         
-        # Push STUN server script to device (runs in Termux, not proot)
-        stun_script_path = "/data/local/tmp/stun_server.py"
+        # Push STUN server script to device (runs in Termux, not proot).
+        # Resolved relative to this file so it works regardless of CWD.
+        stun_script_path = BASE_DIR / "stun_server.py"
         termux_stun_path = "/data/data/com.termux/files/home/stun_server.py"
+        if not stun_script_path.is_file():
+            return {"ok": False, "error": f"STUN server script not found: {stun_script_path}"}
         try:
-            run_adb(["push", "/data/local/tmp/stun_server.py", "/data/local/tmp/stun_server.py"], serial=serial, timeout=30)
+            run_adb(["push", str(stun_script_path), "/data/local/tmp/stun_server.py"], serial=serial, timeout=30)
             adb_shell(serial, f"chmod 644 /data/local/tmp/stun_server.py", timeout=10)
             # Copy to Termux home (accessible from proot)
             run_adb(["shell", "run-as", "com.termux", "cp", "/data/local/tmp/stun_server.py", "/data/data/com.termux/files/home/stun_server.py"], serial=serial, timeout=10)
