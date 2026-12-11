@@ -818,12 +818,7 @@ for (const p of prefixes) {
           }
           showToast(data.message || (data.error ? data.error : 'STUN test completed'), data.ok ? 5000 : 8000);
           await refreshStunStatus();
-        } else if (data) {
-          showToast(data.message || (data.error ? data.error : 'STUN test failed'), 5000);
-        } else {
-          showToast('STUN test failed', 5000);
-        }
-      } catch (e) {
+        } catch (e) {
         if (resultEl) {
           resultEl.textContent = 'Test error: ' + (e && e.message ? e.message : e);
           resultEl.className = 'text-[11px] text-rose-300 bg-black/30 p-2 rounded border border-white/5';
