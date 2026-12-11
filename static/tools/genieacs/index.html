@@ -360,18 +360,27 @@ for (const p of prefixes) {
       }
 
       async function api(path, opts) {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 10000);
         try {
-          const res = await fetch(path, opts);
+          const res = await fetch(path, { ...opts, signal: controller.signal });
+          clearTimeout(timeoutId);
           const data = await res.json().catch(() => ({}));
           return { ok: res.ok, status: res.status, data };
         } catch (e) {
+          clearTimeout(timeoutId);
+          if (e.name === 'AbortError') {
+            return { ok: false, status: 504, data: { error: 'Request timed out' } };
+          }
           return { ok: false, status: 500, data: { error: e.message } };
         }
       }
 
       async function loadDevices() {
+        if (!$('device-select')) return;
         const { ok, data } = await api('/api/wifi/devices');
         const sel = $('device-select');
+        if (!sel) return;
         sel.innerHTML = '';
         const devices = ((data && data.devices) || []).filter(d => d.state === 'device');
         if (!devices.length) {
