@@ -4137,33 +4137,49 @@ async def api_genieacs_install_stun(payload: GenieStunInstallRequest) -> dict[st
 
 
 # --- STUN / GenieACS NBI config helpers ---
-async def _genieacs_nbi_request(serial: str, method: str, path: str, body: str | None = None, auth: tuple[str, str] | None = None) -> dict[str, Any]:
-    """Make an HTTP request to GenieACS NBI (port 7557) via ADB forward.
-    
-    Runs inside Termux/ubuntu using curl, returns parsed JSON or raw text.
+def _genieacs_nbi_request(
+    serial: str,
+    method: str,
+    path: str,
+    body: str | None = None,
+    content_type: str = "application/json",
+    auth: tuple[str, str] | None = None,
+) -> dict[str, Any]:
+    """Make an HTTP request to GenieACS NBI (port 7557) via host-side urllib.
+
+    Runs inside the Python process using urllib.request against the
+    ADB-forwarded port 7557. Returns parsed JSON or raw text with HTTP status.
     """
     # Ensure NBI port is forwarded
     try:
         run_adb(["forward", "tcp:7557", "tcp:7557"], serial=serial, timeout=10)
-    except Exception:
-        pass
-    
-    # Use adb shell to run curl against localhost:7557
+    except Exception as e:
+        return {"ok": False, "error": f"Failed to forward port 7557: {e}"}
+
     url = f"http://127.0.0.1:7557{path}"
-    curl_cmd = ["curl", "-s", "-X", method]
+
+    data = body.encode("utf-8") if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": content_type})
+
     if auth:
-        curl_cmd += ["-u", f"{auth[0]}:{auth[1]}"]
-    if body:
-        curl_cmd += ["-H", "Content-Type: application/json", "-d", body]
-    curl_cmd.append(url)
-    
+        import base64
+
+        token = base64.b64encode(f"{auth[0]}:{auth[1]}".encode("utf-8")).decode("utf-8")
+        req.add_header("Authorization", f"Basic {token}")
+
     try:
-        proc = adb_shell(serial, " ".join(curl_cmd), timeout=15)
-        stdout = proc.stdout or ""
-        try:
-            return {"ok": True, "data": json.loads(stdout) if stdout else {}}
-        except json.JSONDecodeError:
-            return {"ok": True, "raw": stdout}
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            status = resp.status
+            stdout = resp.read().decode("utf-8")
+            try:
+                return {"ok": True, "status": status, "data": json.loads(stdout) if stdout else {}}
+            except json.JSONDecodeError:
+                return {"ok": True, "status": status, "raw": stdout}
+    except urllib.error.HTTPError as e:
+        error_body = e.read().decode("utf-8") if e.fp else ""
+        return {"ok": False, "status": e.code, "error": error_body}
+    except urllib.error.URLError as e:
+        return {"ok": False, "error": str(e)}
     except Exception as e:
         return {"ok": False, "error": str(e)}
 
@@ -4317,10 +4333,10 @@ async def api_genieacs_apply_stun_config(payload: GenieDeviceRequest) -> dict[st
                 "error": None if ok else (output or "value not confirmed via NBI"),
             })
 
-        def _nbi_put(path: str, body: dict[str, Any]) -> dict[str, Any]:
-            return _genieacs_nbi_request(
-                serial, "PUT", path, body=json.dumps(body)
-            )
+        def _nbi_put(path: str, body: str | dict[str, Any], content_type: str = "application/json") -> dict[str, Any]:
+            if isinstance(body, dict):
+                body = json.dumps(body)
+            return _genieacs_nbi_request(serial, "PUT", path, body=body, content_type=content_type)
 
         # 1. Admin > Config listing: cwmp.udpConnectionRequestPort = 3478
         config_js = (
@@ -4355,14 +4371,9 @@ async def api_genieacs_apply_stun_config(payload: GenieDeviceRequest) -> dict[st
             '  }\n'
             '}\n'
         )
-        set_stun_body = {
-            "_id": "set_stun",
-            "name": "set_stun",
-            "script": set_stun_script,
-        }
         step = "provision set_stun"
         try:
-            res = _nbi_put("/provisions/set_stun", set_stun_body)
+            res = _nbi_put("/provisions/set_stun", set_stun_script, content_type="text/plain; charset=utf-8")
             ok = res.get("ok", False)
             _record(step, ok, res.get("raw") or str(res.get("data")) if ok else None)
         except Exception as e:
@@ -4388,14 +4399,9 @@ for (const p of prefixes) {
     declare(p + "." + f, {value: now});
   }
 }'''
-        refresh_stun_body = {
-            "_id": "refresh_stun",
-            "name": "refresh_stun",
-            "script": refresh_stun_script,
-        }
         step = "provision refresh_stun"
         try:
-            res = _nbi_put("/provisions/refresh_stun", refresh_stun_body)
+            res = _nbi_put("/provisions/refresh_stun", refresh_stun_script, content_type="text/plain; charset=utf-8")
             ok = res.get("ok", False)
             _record(step, ok, res.get("raw") or str(res.get("data")) if ok else None)
         except Exception as e:
@@ -5167,7 +5173,7 @@ async def api_genieacs_cpe_task(payload: GenieCpeTaskRequest) -> dict[str, Any]:
         # task that GenieACS delivers on the next Periodic Inform (CPE
         # initiates TCP to ACS on 7547, which works through CGNAT).
         nbi_path = f"/devices/{urllib.parse.quote(device_id)}?projection=Device.ManagementServer.UDPConnectionRequestAddress"
-        nbi = await _genieacs_nbi_request(serial, "GET", nbi_path)
+        nbi = _genieacs_nbi_request(serial, "GET", nbi_path)
         udp_addr = ""
         if nbi.get("ok") and nbi.get("data"):
             devices = nbi["data"] if isinstance(nbi["data"], list) else [nbi["data"]]
