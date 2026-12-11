@@ -136,11 +136,11 @@
           <div>
             <div class="eyebrow">02b · STUN Server</div>
             <h2 class="text-sm font-semibold text-white">STUN Server (Python) — UDP 3478</h2>
-            <p class="text-[11px] text-slate-400 mt-0.5">Runs in Termux alongside GenieACS. CPEs must reach <span id="stun-lan-ip" class="font-mono text-cyan-300">—</span>:3478/UDP directly on the same Wi-Fi; ADB forward cannot carry UDP.</p>
+            <p class="text-[11px] text-slate-400 mt-0.5">Runs in Termux alongside GenieACS. CPEs must reach <span id="stun-lan-ip" class="font-mono text-cyan-300">—</span>:3478/UDP <span id="stun-reach-note">directly on the same Wi-Fi</span>; ADB forward cannot carry UDP.</p>
           </div>
           <div class="flex items-center gap-2">
-            <span id="stun-status-dot" class="w-2.5 h-2.5 rounded-full bg-slate-600" title="Not installed"></span>
-            <span id="stun-status-text" class="text-xs text-slate-400">Not installed</span>
+            <span id="stun-status-dot" class="w-2.5 h-2.5 rounded-full bg-slate-600" title="Checking…"></span>
+            <span id="stun-status-text" class="text-xs text-slate-400">Checking…</span>
           </div>
         </div>
         <div class="grid grid-cols-2 md:grid-cols-4 gap-3 text-[11px] text-slate-300">
@@ -153,12 +153,14 @@
             <span id="stun-genieacs-udp" class="font-mono text-cyan-300">—</span>
           </div>
         </div>
-        <!-- STUN listening IP override (for install) -->
-        <div class="flex items-center gap-3 mt-2 text-xs text-slate-300 hidden" id="stun-install-ip-row">
-          <label class="flex items-center gap-1.5 cursor-pointer">
-            <span>STUN listening IP:</span>
-            <input id="provision-stun-ip" type="text" class="field text-xs py-1 px-2 w-[140px]" placeholder="auto-detect" title="Phone's Wi-Fi LAN IP for STUN (auto-detected if empty)">
+        <!-- Optional public/WAN IP advertised to CPEs (empty = phone LAN IP) -->
+        <div class="flex flex-wrap items-center gap-3 mt-2 text-xs text-slate-300">
+          <label class="flex items-center gap-1.5">
+            <span>STUN public IP:</span>
+            <input id="stun-public-ip" type="text" class="field text-xs py-1 px-2 w-[160px]" placeholder="optional (uses LAN IP)" title="Public/WAN IP CPEs use for STUNServerAddress and Test STUN. Empty = phone LAN IP.">
           </label>
+          <button id="btn-stun-save-public-ip" class="btn btn-secondary text-[10px] py-1 px-2" type="button">Save</button>
+          <span id="stun-public-ip-status" class="text-[10px] text-slate-500"></span>
         </div>
         <div class="flex flex-wrap gap-2">
           <button id="btn-stun-install" class="btn btn-primary text-xs" type="button">Install STUN</button>
@@ -368,6 +370,8 @@ declare("<prefix>ManagementServer.STUNServerPort", {value: Date.now()}, {value: 
 
       async function refreshStatus() {
         if (!selectedSerial) return;
+        // Run the lightweight STUN check in parallel with the slower status call.
+        refreshStunStatus();
         const { ok, data } = await api(`/api/genieacs/status?serial=${encodeURIComponent(selectedSerial)}`);
         if (!ok || !data) return;
 
@@ -391,8 +395,6 @@ declare("<prefix>ManagementServer.STUNServerPort", {value: Date.now()}, {value: 
         } else {
           pubBtn.classList.add('hidden');
         }
-        
-        await refreshStunStatus();
       }
 
       // Manual Termux command fallback.
@@ -559,37 +561,35 @@ declare("<prefix>ManagementServer.STUNServerPort", {value: Date.now()}, {value: 
 
       async function refreshStunStatus() {
         if (!selectedSerial) return;
-        const { ok, data } = await api(`/api/genieacs/health?serial=${encodeURIComponent(selectedSerial)}`);
+        const { ok, data } = await api(`/api/genieacs/stun-status?serial=${encodeURIComponent(selectedSerial)}`);
         if (!ok || !data) return;
-        
-        const checks = data.checks || [];
-        const scriptCheck = checks.find(c => c.id === 'termux_stun_script');
-        const runTurn = checks.find(c => c.id === 'ubuntu_run_stun_server');
-        const portUdp = checks.find(c => c.id === 'ubuntu_port_3478_udp');
-        const configCheck = checks.find(c => c.id === 'ubuntu_stun_config');
-        const installed = (scriptCheck && scriptCheck.status === 'ok')
-          || (runTurn && runTurn.status === 'ok')
-          || (portUdp && portUdp.status === 'ok');
-        
+
+        const installed = !!data.installed;
+        const running = !!data.running;
+        const listening = !!data.listening;
+        const configured = !!data.configured;
+
         const dot = $('stun-status-dot');
         const text = $('stun-status-text');
         const listenAddr = $('stun-listen-addr');
         const genieacsUdp = $('stun-genieacs-udp');
         const manualIp = $('stun-manual-ip');
         const lanIpEl = $('stun-lan-ip');
-        const ipRow = $('stun-install-ip-row');
-        
-        // Update LAN IP in the note
-        const statusResp = await api(`/api/genieacs/status?serial=${encodeURIComponent(selectedSerial)}`);
-        if (statusResp.ok && statusResp.data && statusResp.data.lan_ip) {
-          lanIpEl.textContent = statusResp.data.lan_ip;
-          manualIp.textContent = statusResp.data.lan_ip;
+        const reachNote = $('stun-reach-note');
+        const advertiseIp = data.advertise_ip || data.public_ip || data.lan_ip;
+
+        if (advertiseIp) {
+          lanIpEl.textContent = advertiseIp;
+          manualIp.textContent = advertiseIp;
         }
-        
+        if (reachNote) {
+          reachNote.textContent = data.public_ip
+            ? 'via the public/WAN address (port-forward UDP 3478 if behind NAT)'
+            : 'directly on the same Wi-Fi';
+        }
+
         if (installed) {
-          // STUN is installed - hide IP input row
-          ipRow.classList.add('hidden');
-          if (runTurn && runTurn.status === 'ok') {
+          if (running) {
             dot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-500';
             text.textContent = 'Running';
             text.className = 'text-xs text-emerald-300';
@@ -607,16 +607,16 @@ declare("<prefix>ManagementServer.STUNServerPort", {value: Date.now()}, {value: 
             $('btn-stun-restart').classList.add('hidden');
           }
           
-          if (portUdp && portUdp.status === 'ok') {
-            const shownIp = (lanIpEl.textContent && lanIpEl.textContent !== '—') ? lanIpEl.textContent : '0.0.0.0';
+          if (listening) {
+            const shownIp = data.lan_ip || '0.0.0.0';
             listenAddr.textContent = shownIp + ':3478/UDP';
             listenAddr.className = 'font-mono text-emerald-300';
           } else {
             listenAddr.textContent = 'Not listening on UDP 3478';
             listenAddr.className = 'font-mono text-rose-300';
           }
-          
-          if (configCheck && configCheck.status === 'ok') {
+
+          if (configured) {
             genieacsUdp.textContent = 'Configured (cwmp.udpConnectionRequestPort=3478)';
             genieacsUdp.className = 'font-mono text-emerald-300';
           } else {
@@ -624,8 +624,7 @@ declare("<prefix>ManagementServer.STUNServerPort", {value: Date.now()}, {value: 
             genieacsUdp.className = 'font-mono text-amber-300';
           }
         } else {
-          // STUN not installed - show IP input row
-          ipRow.classList.remove('hidden');
+          // STUN not installed
           dot.className = 'w-2.5 h-2.5 rounded-full bg-slate-600';
           text.textContent = 'Not installed';
           text.className = 'text-xs text-slate-400';
@@ -640,20 +639,50 @@ declare("<prefix>ManagementServer.STUNServerPort", {value: Date.now()}, {value: 
         }
       }
 
+      async function loadStunPublicIp() {
+        try {
+          const { ok, data } = await api('/api/settings');
+          if (!ok || !data) return;
+          const input = $('stun-public-ip');
+          if (input) input.value = data.stun_public_ip || '';
+          const status = $('stun-public-ip-status');
+          if (status) status.textContent = data.stun_public_ip ? 'Advertised to CPEs' : 'Using phone LAN IP';
+        } catch (e) {}
+      }
+
+      $('btn-stun-save-public-ip').addEventListener('click', async () => {
+        const input = $('stun-public-ip');
+        const status = $('stun-public-ip-status');
+        const value = input ? input.value.trim() : '';
+        if (status) status.textContent = 'Saving…';
+        try {
+          const { ok, data } = await api('/api/settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stun_public_ip: value })
+          });
+          if (!ok) throw new Error((data && (data.error || data.detail)) || 'save failed');
+          if (status) status.textContent = value ? 'Saved — advertised to CPEs' : 'Saved — using phone LAN IP';
+          showToast(value ? 'STUN public IP saved: ' + value : 'STUN public IP cleared; using LAN IP', 4000);
+          await refreshStunStatus();
+        } catch (e) {
+          if (status) status.textContent = 'Save failed';
+          showToast('Could not save STUN public IP: ' + (e && e.message ? e.message : e), 5000);
+        }
+      });
+
       $('btn-start').addEventListener('click', () => controlService('start'));
       $('btn-stop').addEventListener('click', () => controlService('stop'));
       $('btn-restart').addEventListener('click', () => controlService('restart'));
 
       $('btn-stun-install').addEventListener('click', async () => {
         if (!selectedSerial) { showToast('Select a device first', 2000); return; }
-        const ipInput = $('provision-stun-ip');
-        const stunIp = ipInput && ipInput.value ? ipInput.value : null;
         showToast('Installing STUN server… keep Termux visible.', 5000);
         try {
           const { ok, data } = await api('/api/genieacs/install-stun', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ serial: selectedSerial, stun_listen_ip: stunIp })
+            body: JSON.stringify({ serial: selectedSerial })
           });
           showManualCommand(data);
           if (ok) {
@@ -682,17 +711,18 @@ declare("<prefix>ManagementServer.STUNServerPort", {value: Date.now()}, {value: 
         resultEl.textContent = 'Testing STUN binding...';
         showToast('Testing STUN binding from this PC...', 4000);
         try {
-          const statusResp = await api(`/api/genieacs/status?serial=${encodeURIComponent(selectedSerial)}`);
-          const targetIp = statusResp.ok && statusResp.data ? statusResp.data.lan_ip : null;
+          // Let the backend choose the target: configured public IP first,
+          // otherwise the phone's detected LAN IP.
           const { ok, data } = await api('/api/genieacs/test-stun', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ serial: selectedSerial, target_ip: targetIp })
+            body: JSON.stringify({ serial: selectedSerial })
           });
           if (ok && data) {
             resultEl.textContent = data.message || (data.error ? 'Error: ' + data.error : 'Test completed');
             resultEl.className = data.ok ? 'text-[11px] text-emerald-300 bg-black/30 p-2 rounded border border-white/5' : 'text-[11px] text-rose-300 bg-black/30 p-2 rounded border border-white/5';
             showToast(data.message || (data.error ? data.error : 'STUN test completed'), data.ok ? 5000 : 8000);
+            await refreshStunStatus();
           } else {
             resultEl.textContent = 'Test failed: no response';
             resultEl.className = 'text-[11px] text-rose-300 bg-black/30 p-2 rounded border border-white/5';
@@ -1010,6 +1040,7 @@ declare("<prefix>ManagementServer.STUNServerPort", {value: Date.now()}, {value: 
       $('btn-refresh-cpes').addEventListener('click', loadCpes);
 
       loadDevices();
+      loadStunPublicIp();
       setTimeout(connectLogStream, 1000);
     })();
   </script>

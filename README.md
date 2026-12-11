@@ -133,12 +133,13 @@ The GenieACS services listen on every interface, so they are reachable on the ph
 The **STUN Server** card installs and controls a small Python UDP STUN server that runs in Termux next to GenieACS. It is a separate install from the 1-Click GenieACS setup.
 
 - CPEs must reach the phone's **Wi-Fi LAN IP** on UDP `3478` directly (same LAN); ADB port forwarding is TCP-only, so it cannot carry STUN traffic.
+- **STUN public IP** (optional): set it in the STUN card when CPEs reach the phone through a WAN address. It is used for `STUNServerAddress`, the CPE reachability note, and **Test STUN**; leave it empty to use the detected LAN IP. The server itself still binds `0.0.0.0:3478`.
 - **Apply GenieACS Config** is idempotent and writes the settings from the STUN guide:
   - `Admin > Config`: `cwmp.udpConnectionRequestPort` = `3478`
   - `Admin > Provisions`: `refresh_stun` (declares `Device.ManagementServer.STUNEnable`, `STUNServerAddress`, `STUNServerPort`, `UDPConnectionRequestAddress`, `ConnectionRequestUsername`, `ConnectionRequestPassword` with `value: now`)
   - `Admin > Presets`: `stun_refresh`, runs `refresh_stun` on every session
 - The provision uses TR-181 `Device.` paths. For TR-098 CPEs, change the prefix to `InternetGatewayDevice.` in the provision script.
-- **Test STUN** sends a real STUN Binding Request from the PC to the phone's UDP `3478`.
+- **Test STUN** sends a real STUN Binding Request from the PC to the configured STUN public IP, or the phone's UDP `3478` when the public IP is empty.
 - Full Revert stops and removes the STUN server and deletes the GenieACS config, provision, and preset it added.
 
 ### Notes and limitations

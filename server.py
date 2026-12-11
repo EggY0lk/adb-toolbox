@@ -207,15 +207,18 @@ def _is_executable_file(path: Path) -> bool:
 def load_settings() -> dict[str, str]:
     with SETTINGS_LOCK:
         if not SETTINGS_PATH.exists():
-            return {"adb_path": ""}
+            return {"adb_path": "", "stun_public_ip": ""}
         try:
             data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
-                return {"adb_path": ""}
-            return {"adb_path": str(data.get("adb_path") or "")}
+                return {"adb_path": "", "stun_public_ip": ""}
+            return {
+                "adb_path": str(data.get("adb_path") or ""),
+                "stun_public_ip": str(data.get("stun_public_ip") or ""),
+            }
         except (OSError, json.JSONDecodeError):
             logger.warning("Could not read settings from %s", SETTINGS_PATH)
-            return {"adb_path": ""}
+            return {"adb_path": "", "stun_public_ip": ""}
 
 
 def save_settings(values: dict[str, str]) -> dict[str, str]:
@@ -227,6 +230,15 @@ def save_settings(values: dict[str, str]) -> dict[str, str]:
         temporary.write_text(json.dumps(current, indent=2) + "\n", encoding="utf-8")
         os.replace(temporary, SETTINGS_PATH)
         return current
+
+
+def _stun_public_ip() -> str:
+    """Optional public/WAN IP advertised to CPEs for STUN.
+
+    Empty means "use the phone's LAN IP", which keeps the existing behaviour for
+    lab setups where the phone and CPEs share one Wi-Fi network.
+    """
+    return (load_settings().get("stun_public_ip") or "").strip()
 
 
 def _candidate_custom_adb() -> tuple[Path | None, list[str]]:
@@ -1983,7 +1995,8 @@ class InstallRequest(BaseModel):
 
 
 class SettingsRequest(BaseModel):
-    adb_path: str = Field(default="", max_length=1000)
+    adb_path: str | None = Field(default=None, max_length=1000)
+    stun_public_ip: str | None = Field(default=None, max_length=255)
 
 
 class ProvisionRequest(BaseModel):
@@ -2148,7 +2161,13 @@ async def api_settings() -> dict[str, str]:
 
 @app.post("/api/settings")
 async def api_save_settings(payload: SettingsRequest) -> dict[str, Any]:
-    save_settings({"adb_path": payload.adb_path.strip()})
+    updates: dict[str, str] = {}
+    if payload.adb_path is not None:
+        updates["adb_path"] = payload.adb_path.strip()
+    if payload.stun_public_ip is not None:
+        updates["stun_public_ip"] = payload.stun_public_ip.strip()
+    if updates:
+        save_settings(updates)
     adb = await asyncio.to_thread(adb_status)
     await BUS.publish({"type": "adb_status", "status": adb})
     return {"ok": True, "settings": load_settings(), "adb": adb}
@@ -2908,10 +2927,11 @@ wait_udp_port() {
 
 # STUN-only control actions (Termux-based Python STUN server)
 stun_install() {
-  # __STUN_INSTALL_IP__ will be replaced by the Python side
+  # __STUN_INSTALL_IP__ is replaced by the Python side; always 0.0.0.0 so the
+  # server listens on every interface instead of one hard-coded LAN address.
   STUN_LISTEN_IP="__STUN_INSTALL_IP__"
   TERMUX_HOME="/data/data/com.termux/files/home"
-  echo "Installing Termux STUN server for IP: $STUN_LISTEN_IP"
+  echo "Installing Termux STUN server on $STUN_LISTEN_IP:3478"
   
   # The STUN server script should already be deployed at $TERMUX_HOME/stun_server.py
   if [ ! -f "$TERMUX_HOME/stun_server.py" ]; then
@@ -4134,19 +4154,27 @@ async def api_genieacs_install_stun(payload: GenieStunInstallRequest) -> dict[st
         except Exception as e:
             return {"ok": False, "error": f"Failed to push STUN server script: {e}"}
         
-        # Run the stun-install action through the control script
+        # Run the stun-install action through the control script. The server
+        # always binds 0.0.0.0:3478; the detected/public IP is only advertised.
         TOOLS_DIR.mkdir(parents=True, exist_ok=True)
         script_file = TOOLS_DIR / "control_genieacs.sh"
         full_control = CONTROL_GENIEACS_SH.replace('"$1"', "'stun-install'")
-        # Replace the STUN_LISTEN_IP in the control script for stun-install
-        full_control = full_control.replace('__STUN_INSTALL_IP__', stun_listen_ip)
+        full_control = full_control.replace('__STUN_INSTALL_IP__', '0.0.0.0')
         script_file.write_text(full_control, encoding="utf-8", newline="\n")
         res = _termux_run(serial, str(script_file), log_name="runtime.log", action_label="stun-install", stage_name="control.sh")
         
         if not res.get("ok", True):
             return {"ok": False, "error": res.get("error", "Failed to start Termux command"), "details": res}
         
-        return {"ok": True, "message": f"STUN server installation dispatched to Termux. STUN will listen on {stun_listen_ip}:3478/UDP.", "result": res, "stun_listen_ip": stun_listen_ip}
+        public_ip = _stun_public_ip()
+        advertise_ip = public_ip or stun_listen_ip
+        return {
+            "ok": True,
+            "message": f"STUN server installation dispatched to Termux. Listening on 0.0.0.0:3478/UDP; CPEs use {advertise_ip}:3478/UDP.",
+            "result": res,
+            "stun_listen_ip": stun_listen_ip,
+            "stun_public_ip": public_ip,
+        }
     return await asyncio.to_thread(_work)
 
 
@@ -4182,6 +4210,119 @@ async def _genieacs_nbi_request(serial: str, method: str, path: str, body: str |
         return {"ok": False, "error": str(e)}
 
 
+def _run_genieacs_mongo(
+    serial: str,
+    js: str,
+    timeout: int = 45,
+    remote_name: str = "adb_toolbox_mongo.js",
+) -> dict[str, Any]:
+    """Run a mongosh script inside the Ubuntu proot through Termux `run-as`.
+
+    The script is base64-encoded so quotes, `$set` and other characters survive
+    the nested adb -> Termux -> proot -> bash layers intact. `run-as` is needed
+    because proot-distro only exists inside Termux, not in the Android shell.
+    """
+    encoded = base64.b64encode(js.encode("utf-8")).decode("ascii")
+    remote = f"/tmp/{remote_name}"
+    cmd = (
+        "run-as com.termux env "
+        "PATH=/data/data/com.termux/files/usr/bin:/system/bin "
+        "/data/data/com.termux/files/usr/bin/proot-distro login ubuntu "
+        "-- bash --noprofile --norc -c "
+        f"\"echo {encoded} | base64 -d > {remote} && mongosh --quiet genieacs {remote}\""
+    )
+    proc = adb_shell(serial, cmd, timeout=timeout)
+    return {
+        "stdout": (proc.stdout or "").strip(),
+        "stderr": (proc.stderr or "").strip(),
+        "returncode": proc.returncode,
+    }
+
+
+@app.get("/api/genieacs/stun-status")
+async def api_genieacs_stun_status(serial: str) -> dict[str, Any]:
+    """Fast STUN status for the dashboard.
+
+    Unlike /api/genieacs/health this never types a script into Termux, so it
+    completes in a couple of seconds and cannot collide with a running health
+    check. Process/port detection runs from ADB, outside every proot session.
+    """
+    serial = _need_device(serial)
+
+    def _work() -> dict[str, Any]:
+        checks = {c["id"]: c for c in _pc_service_checks(serial)}
+        listening = checks.get("ubuntu_port_3478_udp", {}).get("status") == "ok"
+        running = checks.get("ubuntu_run_stun_server", {}).get("status") == "ok"
+
+        lan_ip = "127.0.0.1"
+        try:
+            ip_proc = adb_shell(
+                serial,
+                "ip -4 addr show wlan0 2>/dev/null || ip route get 1.1.1.1 2>/dev/null",
+                timeout=10,
+            )
+            for line in (ip_proc.stdout or "").splitlines():
+                parts = line.strip().split()
+                if "inet " in line:
+                    for idx, part in enumerate(parts):
+                        if part == "inet" and idx + 1 < len(parts):
+                            cand = parts[idx + 1].split("/")[0].strip()
+                            if _is_valid_ipv4(cand):
+                                lan_ip = cand
+                                break
+                elif "src " in line:
+                    for idx, part in enumerate(parts):
+                        if part == "src" and idx + 1 < len(parts):
+                            cand = parts[idx + 1].strip()
+                            if _is_valid_ipv4(cand):
+                                lan_ip = cand
+                                break
+        except Exception:
+            pass
+
+        script = False
+        try:
+            proc = adb_shell(
+                serial,
+                "run-as com.termux test -f /data/data/com.termux/files/home/stun_server.py "
+                "&& echo yes || echo no",
+                timeout=10,
+            )
+            script = "yes" in (proc.stdout or "")
+        except Exception:
+            pass
+
+        configured = False
+        if script or running or listening:
+            js = (
+                'var d=db.config.findOne({_id: "cwmp.udpConnectionRequestPort"}); '
+                'print("CWMP_UDP_PORT=" + (d && d.value !== undefined ? String(d.value) : "MISSING"));'
+            )
+            try:
+                res = _run_genieacs_mongo(
+                    serial, js, timeout=20, remote_name="adb_toolbox_stun_status.js"
+                )
+                configured = "CWMP_UDP_PORT=3478" in res.get("stdout", "")
+            except Exception:
+                pass
+
+        public_ip = _stun_public_ip()
+        return {
+            "ok": True,
+            "serial": serial,
+            "installed": script or running or listening,
+            "script": script,
+            "running": running,
+            "listening": listening,
+            "configured": configured,
+            "lan_ip": lan_ip,
+            "public_ip": public_ip,
+            "advertise_ip": public_ip or lan_ip,
+        }
+
+    return await asyncio.to_thread(_work)
+
+
 @app.post("/api/genieacs/apply-stun-config")
 async def api_genieacs_apply_stun_config(payload: GenieDeviceRequest) -> dict[str, Any]:
     """Apply STUN-related configuration to GenieACS via NBI and MongoDB.
@@ -4194,28 +4335,9 @@ async def api_genieacs_apply_stun_config(payload: GenieDeviceRequest) -> dict[st
         results: list[dict[str, Any]] = []
 
         def _run_mongo(js: str, timeout: int = 45) -> dict[str, Any]:
-            """Run a mongosh script inside the Ubuntu proot.
-
-            The script is base64-encoded so quotes, `$set` and other characters
-            survive the nested adb -> Termux -> proot -> bash layers intact.
-            """
-            encoded = base64.b64encode(js.encode("utf-8")).decode("ascii")
-            remote = "/tmp/adb_toolbox_stun_config.js"
-            # proot-distro only exists inside Termux, so run it through `run-as`
-            # with Termux's PATH instead of the Android shell's PATH.
-            cmd = (
-                "run-as com.termux env "
-                "PATH=/data/data/com.termux/files/usr/bin:/system/bin "
-                "/data/data/com.termux/files/usr/bin/proot-distro login ubuntu "
-                "-- bash --noprofile --norc -c "
-                f"\"echo {encoded} | base64 -d > {remote} && mongosh --quiet genieacs {remote}\""
+            return _run_genieacs_mongo(
+                serial, js, timeout=timeout, remote_name="adb_toolbox_stun_config.js"
             )
-            proc = adb_shell(serial, cmd, timeout=timeout)
-            return {
-                "stdout": (proc.stdout or "").strip(),
-                "stderr": (proc.stderr or "").strip(),
-                "returncode": proc.returncode,
-            }
 
         def _record(step: str, marker: str, res: dict[str, Any] | None = None, error: Exception | None = None) -> None:
             if error is not None:
@@ -4322,8 +4444,14 @@ async def api_genieacs_test_stun(payload: GenieStunTestRequest) -> dict[str, Any
     serial = _need_device(payload.serial)
     
     def _work() -> dict[str, Any]:
-        # Get phone LAN IP if not provided
+        # Prefer the optional public/WAN IP so the probe matches what CPEs use.
         target_ip = payload.target_ip
+        public_ip = _stun_public_ip()
+        using_public = False
+        if not target_ip and public_ip:
+            target_ip = public_ip
+            using_public = True
+        # Get phone LAN IP if not provided
         if not target_ip:
             ip_proc = adb_shell(serial, "ip -4 addr show wlan0 2>/dev/null || ip -4 addr show ap0 2>/dev/null || ip route get 1.1.1.1 2>/dev/null", timeout=10)
             for line in (ip_proc.stdout or "").splitlines():
@@ -4407,7 +4535,7 @@ async def api_genieacs_test_stun(payload: GenieStunTestRequest) -> dict[str, Any
                         return {
                             "ok": True,
                             "message": f"STUN binding response OK (mapped address {mapped_addr})",
-                            "target_ip": target_ip,
+                            "target_ip": target_ip, "used_public_ip": using_public,
                             "mapped_address": mapped_addr,
                             "response_type": hex(resp_type),
                         }
@@ -4415,37 +4543,41 @@ async def api_genieacs_test_stun(payload: GenieStunTestRequest) -> dict[str, Any
                         return {
                             "ok": False,
                             "error": f"STUN Binding Error Response (type 0x0111) from {addr[0]}:{addr[1]}",
-                            "target_ip": target_ip,
+                            "target_ip": target_ip, "used_public_ip": using_public,
                         }
                     else:
                         return {
                             "ok": False,
                             "error": f"Unexpected STUN response type 0x{resp_type:04x} from {addr[0]}:{addr[1]}",
-                            "target_ip": target_ip,
+                            "target_ip": target_ip, "used_public_ip": using_public,
                         }
                 else:
                     return {
                         "ok": False,
                         "error": f"Transaction ID mismatch (received from {addr[0]}:{addr[1]})",
-                        "target_ip": target_ip,
+                        "target_ip": target_ip, "used_public_ip": using_public,
                     }
             else:
                 return {
                     "ok": False,
                     "error": f"Response too short ({len(response)} bytes) from {addr[0]}:{addr[1]}",
-                    "target_ip": target_ip,
+                    "target_ip": target_ip, "used_public_ip": using_public,
                 }
         except socket.timeout:
+            if using_public:
+                hint = "Public STUN address not reachable on UDP 3478; check WAN port forwarding/firewall or clear the public IP setting."
+            else:
+                hint = "Phone not reachable on UDP 3478 from this PC; check same Wi-Fi/AP isolation."
             return {
                 "ok": False,
-                "error": f"STUN test timeout: no response from {target_ip}:3478 within 2s. Phone not reachable on UDP 3478 from this PC; check same Wi-Fi/AP isolation.",
-                "target_ip": target_ip,
+                "error": f"STUN test timeout: no response from {target_ip}:3478 within 2s. {hint}",
+                "target_ip": target_ip, "used_public_ip": using_public,
             }
         except Exception as e:
             return {
                 "ok": False,
                 "error": f"STUN test error: {e}",
-                "target_ip": target_ip,
+                "target_ip": target_ip, "used_public_ip": using_public,
             }
     
     return await asyncio.to_thread(_work)
