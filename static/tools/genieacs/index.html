@@ -600,30 +600,52 @@ for (const p of prefixes) {
         const reachNote = $('stun-reach-note');
         const advertiseIp = data.advertise_ip || data.public_ip || data.lan_ip;
 
-        if (advertiseIp) {
-          lanIpEl.textContent = advertiseIp;
-          if (manualIp) manualIp.textContent = advertiseIp;
-        }
+        if (lanIpEl) lanIpEl.textContent = advertiseIp || '—';
+        if (manualIp) manualIp.textContent = advertiseIp || '—';
         if (reachNote) {
           reachNote.textContent = data.public_ip
             ? 'via the public/WAN address (port-forward UDP 3478 if behind NAT)'
             : 'directly on the same Wi-Fi';
         }
 
+        if (dot) {
+          if (installed) {
+            if (running) {
+              dot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-500';
+              dot.title = 'Active / Listening';
+            } else {
+              dot.className = 'w-2.5 h-2.5 rounded-full bg-amber-500';
+              dot.title = 'Installed (stopped)';
+            }
+          } else {
+            dot.className = 'w-2.5 h-2.5 rounded-full bg-slate-600';
+            dot.title = 'Not installed';
+          }
+        }
+
+        if (text) {
+          if (installed) {
+            if (running) {
+              text.textContent = 'Active / Listening';
+              text.className = 'text-xs text-emerald-300';
+            } else {
+              text.textContent = 'Installed (stopped)';
+              text.className = 'text-xs text-amber-300';
+            }
+          } else {
+            text.textContent = 'Not installed';
+            text.className = 'text-xs text-slate-400';
+          }
+        }
+
         if (installed) {
           if (running) {
-            dot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-500';
-            text.textContent = 'Running';
-            text.className = 'text-xs text-emerald-300';
             $('btn-stun-install').classList.add('hidden');
             $('btn-stun-reinstall').classList.remove('hidden');
             $('btn-stun-start').classList.add('hidden');
             $('btn-stun-stop').classList.remove('hidden');
             $('btn-stun-restart').classList.remove('hidden');
           } else {
-            dot.className = 'w-2.5 h-2.5 rounded-full bg-amber-500';
-            text.textContent = 'Installed (stopped)';
-            text.className = 'text-xs text-amber-300';
             $('btn-stun-install').classList.add('hidden');
             $('btn-stun-reinstall').classList.remove('hidden');
             $('btn-stun-start').classList.remove('hidden');
@@ -631,36 +653,41 @@ for (const p of prefixes) {
             $('btn-stun-restart').classList.add('hidden');
           }
           
-          if (listening) {
-            const shownIp = data.lan_ip || '0.0.0.0';
-            listenAddr.textContent = shownIp + ':3478/UDP';
-            listenAddr.className = 'font-mono text-emerald-300';
-          } else {
-            listenAddr.textContent = 'Not listening on UDP 3478';
-            listenAddr.className = 'font-mono text-rose-300';
+          if (listenAddr) {
+            if (listening) {
+              const shownIp = data.lan_ip || '0.0.0.0';
+              listenAddr.textContent = shownIp + ':3478/UDP';
+              listenAddr.className = 'font-mono text-emerald-300';
+            } else {
+              listenAddr.textContent = 'Not listening on UDP 3478';
+              listenAddr.className = 'font-mono text-rose-300';
+            }
           }
 
-          if (configured) {
-            genieacsUdp.textContent = 'Configured (cwmp.udpConnectionRequestPort=3478)';
-            genieacsUdp.className = 'font-mono text-emerald-300';
-          } else {
-            genieacsUdp.textContent = 'Not configured in GenieACS';
-            genieacsUdp.className = 'font-mono text-amber-300';
+          if (genieacsUdp) {
+            if (configured) {
+              genieacsUdp.textContent = '3478';
+              genieacsUdp.className = 'font-mono text-emerald-300';
+            } else {
+              genieacsUdp.textContent = '—';
+              genieacsUdp.className = 'font-mono text-amber-300';
+            }
           }
         } else {
           // STUN not installed
-          dot.className = 'w-2.5 h-2.5 rounded-full bg-slate-600';
-          text.textContent = 'Not installed';
-          text.className = 'text-xs text-slate-400';
+          if (listenAddr) {
+            listenAddr.textContent = '—';
+            listenAddr.className = 'font-mono text-slate-500';
+          }
+          if (genieacsUdp) {
+            genieacsUdp.textContent = '—';
+            genieacsUdp.className = 'font-mono text-slate-500';
+          }
           $('btn-stun-install').classList.remove('hidden');
           $('btn-stun-reinstall').classList.add('hidden');
           $('btn-stun-start').classList.add('hidden');
           $('btn-stun-stop').classList.add('hidden');
           $('btn-stun-restart').classList.add('hidden');
-          listenAddr.textContent = '—';
-          listenAddr.className = 'font-mono text-slate-500';
-          genieacsUdp.textContent = '—';
-          genieacsUdp.className = 'font-mono text-slate-500';
         }
       }
 
@@ -763,8 +790,10 @@ for (const p of prefixes) {
       $('btn-stun-test').addEventListener('click', async () => {
         if (!selectedSerial) { showToast('Select a device first', 2000); return; }
         const resultEl = $('stun-test-result');
-        resultEl.classList.remove('hidden');
-        resultEl.textContent = 'Testing STUN binding...';
+        if (resultEl) {
+          resultEl.classList.remove('hidden');
+          resultEl.textContent = 'Testing STUN binding...';
+        }
         showToast('Testing STUN binding from this PC...', 4000);
         try {
           // Let the backend choose the target: configured public IP first,
@@ -774,21 +803,24 @@ for (const p of prefixes) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ serial: selectedSerial })
           });
-          if (ok && data) {
+          if (resultEl) {
             resultEl.textContent = data.message || (data.error ? 'Error: ' + data.error : 'Test completed');
             resultEl.className = data.ok ? 'text-[11px] text-emerald-300 bg-black/30 p-2 rounded border border-white/5' : 'text-[11px] text-rose-300 bg-black/30 p-2 rounded border border-white/5';
-            showToast(data.message || (data.error ? data.error : 'STUN test completed'), data.ok ? 5000 : 8000);
-            await refreshStunStatus();
-          } else {
-            resultEl.textContent = 'Test failed: no response';
-            resultEl.className = 'text-[11px] text-rose-300 bg-black/30 p-2 rounded border border-white/5';
-            showToast('STUN test failed', 5000);
           }
-        } catch (e) {
+          showToast(data.message || (data.error ? data.error : 'STUN test completed'), data.ok ? 5000 : 8000);
+          await refreshStunStatus();
+        } else if (data) {
+          showToast(data.message || (data.error ? data.error : 'STUN test failed'), 5000);
+        } else {
+          showToast('STUN test failed', 5000);
+        }
+      } catch (e) {
+        if (resultEl) {
           resultEl.textContent = 'Test error: ' + (e && e.message ? e.message : e);
           resultEl.className = 'text-[11px] text-rose-300 bg-black/30 p-2 rounded border border-white/5';
-          showToast('STUN test error: ' + (e && e.message ? e.message : e), 5000);
         }
+        showToast('STUN test error: ' + (e && e.message ? e.message : e), 5000);
+      }
       });
 
       $('btn-stun-apply-config').addEventListener('click', async () => {
