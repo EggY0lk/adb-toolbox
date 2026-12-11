@@ -204,7 +204,9 @@ for (const parameter of parameters) {
 <b>Optional: push STUN settings to devices</b> (provision <code class="text-cyan-300">set_stun</code> + preset <code class="text-cyan-300">set_stun</code>):
 <pre class="mt-1 text-slate-300"><code class="text-emerald-300">declare("<prefix>ManagementServer.STUNEnable", {value: Date.now()}, {value: true});
 declare("<prefix>ManagementServer.STUNServerAddress", {value: Date.now()}, {value: "<span id="stun-manual-ip" class="text-emerald-300">—</span>"});
-declare("<prefix>ManagementServer.STUNServerPort", {value: Date.now()}, {value: 3478});</code></pre>
+declare("<prefix>ManagementServer.STUNServerPort", {value: Date.now()}, {value: 3478});
+declare("<prefix>ManagementServer.STUNMaximumKeepAlivePeriod", {value: Date.now()}, {value: 15});
+declare("<prefix>ManagementServer.STUNMinimumKeepAlivePeriod", {value: Date.now()}, {value: 10});</code></pre>
               </div>
               <p class="text-[10px] text-slate-500"><span class="text-amber-300">Note:</span> Replace <code class="font-mono"><prefix></code> with <code class="font-mono text-cyan-300">Device.</code> (TR-181) or <code class="font-mono text-cyan-300">InternetGatewayDevice.</code> (TR-098) depending on your CPE data model.</p>
             </div>
@@ -1059,13 +1061,13 @@ declare("<prefix>ManagementServer.STUNServerPort", {value: Date.now()}, {value: 
 
       window.triggerCpeTask = async function(deviceId, task) {
         showToast(`Sending ${task} task to CPE ${deviceId}…`);
-        const { ok } = await api('/api/genieacs/cpe-task', {
+        const { ok, data } = await api('/api/genieacs/cpe-task', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ serial: selectedSerial, deviceId, task })
         });
         if (ok) {
-          showToast('CPE task queued successfully!');
+          showToast(data && data.message ? data.message : 'CPE task queued successfully!', 5000);
           setTimeout(loadCpes, 2000);
         } else {
           showToast('Failed to queue task', 2000);

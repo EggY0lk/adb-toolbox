@@ -25,7 +25,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
-import hashlib
 import csv
 import io
 import ipaddress
@@ -43,6 +42,7 @@ import tempfile
 import threading
 import time
 import urllib.request
+import urllib.error
 import uuid
 import webbrowser
 import zipfile
@@ -2694,20 +2694,9 @@ echo "mongod installed: $(command -v mongod) ($(mongod --version | head -n1))"
 echo "Installing GenieACS..."
 npm install -g genieacs
 
-# Deploy Python STUN server to Termux (runs outside proot for proper UDP visibility)
-if [ "$INSTALL_STUN" = "true" ]; then
-  echo "Deploying Python STUN server to Termux home..."
-  # The STUN server script is staged by the Python side at /data/local/tmp/stun_server.py
-  # Copy it to Termux home where it can run outside the proot
-  TERMUX_HOME="/data/data/com.termux/files/home"
-  if [ -f /data/local/tmp/stun_server.py ]; then
-    cp /data/local/tmp/stun_server.py "$TERMUX_HOME/stun_server.py"
-    chmod +x "$TERMUX_HOME/stun_server.py"
-    echo "Deployed STUN server to $TERMUX_HOME/stun_server.py"
-  else
-    echo "WARNING: /data/local/tmp/stun_server.py not found, STUN server not deployed"
-  fi
-fi
+# GenieACS native STUN (GENIEACS_STUN_PORT=3478) is configured in genieacs.env
+# and started via --stun-port CLI flags in start.sh. No external Python
+# STUN server is deployed, so UDP 3478 is free for genieacs-cwmp.
 
 cat << "EOF" > /opt/genieacs/genieacs.env
 GENIEACS_CWMP_IP=0.0.0.0
@@ -2720,6 +2709,10 @@ GENIEACS_UI_IP=0.0.0.0
 GENIEACS_UI_PORT=3000
 GENIEACS_UI_JWT_SECRET=adb_toolbox_secure_jwt_secret_2026
 MONGODB_URI=mongodb://127.0.0.1:27017/genieacs
+# Native STUN (TR-069/TR-111) — GenieACS cwmp binds UDP directly so CPEs can
+# reach it on 3478/UDP. This replaces the external Python stun_server.py.
+GENIEACS_STUN_PORT=3478
+GENIEACS_STUN_INTERFACE=0.0.0.0
 EOF
 
 cat << "EOF" > /opt/genieacs/start.sh
@@ -2777,7 +2770,13 @@ for svc in cwmp nbi fs ui; do
     exit 12
   fi
   pkill -f "genieacs-$svc" >/dev/null 2>&1 || true
-  nohup "genieacs-$svc" > "/var/log/genieacs/$svc.log" 2>&1 &
+  if [ "$svc" = "cwmp" ]; then
+    # GenieACS native STUN: listen on UDP 3478 so CPEs can reach it directly.
+    # CLI flags take precedence over env vars for genieacs-cwmp 1.2.16.
+    nohup "genieacs-cwmp" --stun-port 3478 --stun-interface 0.0.0.0 > "/var/log/genieacs/cwmp.log" 2>&1 &
+  else
+    nohup "genieacs-$svc" > "/var/log/genieacs/$svc.log" 2>&1 &
+  fi
   started=0
   for i in $(seq 1 10); do
     if pgrep -f "genieacs-$svc" >/dev/null 2>&1; then
@@ -2928,103 +2927,46 @@ wait_udp_port() {
 
 # STUN-only control actions (Termux-based Python STUN server)
 stun_install() {
-  # __STUN_INSTALL_IP__ is replaced by the Python side; always 0.0.0.0 so the
-  # server listens on every interface instead of one hard-coded LAN address.
-  STUN_LISTEN_IP="__STUN_INSTALL_IP__"
+  # GenieACS native STUN: STUN is handled by genieacs-cwmp (started via
+  # start.sh with --stun-port 3478 --stun-interface 0.0.0.0 and
+  # GENIEACS_STUN_PORT/GENIEACS_STUN_INTERFACE in genieacs.env). No external
+  # Python stun_server.py is deployed, so UDP 3478 is free for GenieACS.
   TERMUX_HOME="/data/data/com.termux/files/home"
-  echo "Installing Termux STUN server on $STUN_LISTEN_IP:3478"
-
-  # The STUN server script should already be deployed at $TERMUX_HOME/stun_server.py
-  if [ ! -f "$TERMUX_HOME/stun_server.py" ]; then
-    echo "ERROR: STUN server script not found at $TERMUX_HOME/stun_server.py" >&2
+  echo "GenieACS native STUN configured on UDP 3478 (GENIEACS_STUN_PORT=3478)"
+  if [ -f "$TERMUX_HOME/stun_server.py" ]; then
+    echo "WARN: stale stun_server.py found; removing so UDP 3478 is free for GenieACS"
+    rm -f "$TERMUX_HOME/stun_server.py"
+  fi
+  # Verify genieacs-cwmp is running
+  if ! pgrep -f "genieacs-cwmp" >/dev/null 2>&1; then
+    echo "ERROR: genieacs-cwmp not running (STUN handled by cwmp)" >&2
     exit 1
   fi
-
-  # Resolve python3 absolute path (fall back to PATH lookup if not present)
-  PYTHON3="/data/data/com.termux/files/usr/bin/python3"
-  if [ ! -x "$PYTHON3" ]; then
-    PYTHON3="python3"
-  fi
-
-  # Kill every existing stun_server.py process and wait until none remain
-  pkill -f "stun_server.py" 2>/dev/null || true
-  for i in $(seq 1 20); do
-    if ! pgrep -f "stun_server.py" >/dev/null 2>&1; then
-      break
-    fi
-    sleep 0.5
-  done
-  if pgrep -f "stun_server.py" >/dev/null 2>&1; then
-    echo "ERROR: could not kill existing stun_server.py processes" >&2
-    exit 1
-  fi
-
-  # Start the STUN server in background
-  nohup "$PYTHON3" "$TERMUX_HOME/stun_server.py" "$STUN_LISTEN_IP" 3478 >> "$LOG_DIR/stun.log" 2>&1 &
-  STUN_PID=$!
-  sleep 1
-
-  # Verify exactly one stun_server.py process is running
-  COUNT=$(pgrep -f "stun_server.py" 2>/dev/null | wc -l)
-  COUNT=$(echo "$COUNT" | tr -d ' ')
-  if [ "$COUNT" -ne 1 ]; then
-    echo "ERROR: expected 1 stun_server.py process, found $COUNT" >&2
-    exit 1
-  fi
-
-  echo "$STUN_PID" > "$LOG_DIR/stun.pid"
-  echo "Termux STUN server started (PID $STUN_PID)"
+  echo "$$" > "$LOG_DIR/stun.pid"
+  echo "GenieACS native STUN active"
   exit 0
 }
 
 stun_start() {
-  # Start the STUN server in background
+  # GenieACS native STUN: cwmp handles STUN via env vars and CLI flags.
   TERMUX_HOME="/data/data/com.termux/files/home"
-  if [ ! -f "$TERMUX_HOME/stun_server.py" ]; then
-    echo "ERROR: STUN server script not found at $TERMUX_HOME/stun_server.py" >&2
+  if [ -f "$TERMUX_HOME/stun_server.py" ]; then
+    echo "WARN: stale stun_server.py found; removing so UDP 3478 is free for GenieACS"
+    rm -f "$TERMUX_HOME/stun_server.py"
+  fi
+  if ! pgrep -f "genieacs-cwmp" >/dev/null 2>&1; then
+    echo "ERROR: genieacs-cwmp not running (STUN handled by cwmp)" >&2
     return 1
   fi
-
-  # Resolve python3 absolute path (fall back to PATH lookup if not present)
-  PYTHON3="/data/data/com.termux/files/usr/bin/python3"
-  if [ ! -x "$PYTHON3" ]; then
-    PYTHON3="python3"
-  fi
-
-  # Kill every existing stun_server.py process and wait until none remain
-  pkill -f "stun_server.py" 2>/dev/null || true
-  for i in $(seq 1 20); do
-    if ! pgrep -f "stun_server.py" >/dev/null 2>&1; then
-      break
-    fi
-    sleep 0.5
-  done
-  if pgrep -f "stun_server.py" >/dev/null 2>&1; then
-    echo "ERROR: could not kill existing stun_server.py processes" >&2
-    return 1
-  fi
-
-  nohup "$PYTHON3" "$TERMUX_HOME/stun_server.py" 0.0.0.0 3478 >> "$LOG_DIR/stun.log" 2>&1 &
-  STUN_PID=$!
-  sleep 1
-
-  # Verify exactly one stun_server.py process is running
-  COUNT=$(pgrep -f "stun_server.py" 2>/dev/null | wc -l)
-  COUNT=$(echo "$COUNT" | tr -d ' ')
-  if [ "$COUNT" -ne 1 ]; then
-    echo "ERROR: expected 1 stun_server.py process, found $COUNT" >&2
-    return 1
-  fi
-
-  echo "$STUN_PID" > "$LOG_DIR/stun.pid"
-  echo "Termux STUN server started (PID $STUN_PID)"
+  echo "$$" > "$LOG_DIR/stun.pid"
+  echo "GenieACS native STUN active"
   return 0
 }
 
 stun_stop() {
-  pkill -f "stun_server.py" 2>/dev/null || true
+  # GenieACS native STUN: cwmp handles STUN; nothing to stop separately.
   rm -f "$LOG_DIR/stun.pid"
-  echo "Termux STUN server stopped"
+  echo "GenieACS native STUN (cwmp) unchanged"
   return 0
 }
 
@@ -3227,13 +3169,27 @@ for s in cwmp nbi fs ui; do
     emit "ubuntu_bin_$b" fail "not found in PATH"
   fi
 done
-# Check for Termux STUN server script (runs in Termux, not proot)
+# Check for GenieACS native STUN (replaces external Python stun_server.py).
 # Termux home is at /data/data/com.termux/files/home
 TERMUX_HOME="/data/data/com.termux/files/home"
 if [ -f "$TERMUX_HOME/stun_server.py" ]; then
-  emit termux_stun_script ok "$TERMUX_HOME/stun_server.py"
+  emit termux_stun_script warn "stale stun_server.py present (UDP 3478 may conflict with GenieACS)"
 else
-  emit termux_stun_script skip "STUN server script not deployed"
+  emit termux_stun_script ok "no external stun_server.py (GenieACS native STUN on UDP 3478)"
+fi
+if [ -f /opt/genieacs/genieacs.env ]; then
+  if grep -q "^GENIEACS_STUN_PORT=3478$" /opt/genieacs/genieacs.env 2>/dev/null; then
+    emit genieacs_stun_env ok "GENIEACS_STUN_PORT=3478 in genieacs.env"
+  else
+    emit genieacs_stun_env warn "GENIEACS_STUN_PORT not set in genieacs.env (STUN may not work)"
+  fi
+  if grep -q "^GENIEACS_STUN_INTERFACE=0.0.0.0$" /opt/genieacs/genieacs.env 2>/dev/null; then
+    emit genieacs_stun_interface ok "GENIEACS_STUN_INTERFACE=0.0.0.0 in genieacs.env"
+  else
+    emit genieacs_stun_interface warn "GENIEACS_STUN_INTERFACE not set in genieacs.env"
+  fi
+else
+  emit genieacs_stun_env fail "genieacs.env missing (STUN env vars unavailable)"
 fi
 if command -v npm >/dev/null 2>&1; then
   root=$(BT 15 npm root -g 2>/dev/null)
@@ -3913,26 +3869,16 @@ def _pc_service_checks(serial: str) -> list[dict[str, Any]]:
     process_present = {
         "mongod": any("mongod" in ln for ln in ps_text.splitlines()),
         **{svc: any(f"genieacs-{svc}" in ln for ln in ps_text.splitlines()) for svc in ("cwmp", "nbi", "fs", "ui")},
-        "stun_server": any("stun_server.py" in ln for ln in ps_text.splitlines()),
     }
     for name, present in process_present.items():
         cid = "ubuntu_run_mongod" if name == "mongod" else f"ubuntu_run_{name}"
-        label_name = "mongod" if name == "mongod" else f"genieacs-{name}" if name != "stun_server" else "stun_server"
-        if name == "stun_server":
-            # STUN is optional; if not running, mark as skip rather than fail
-            checks.append({
-                "id": cid,
-                "label": _health_label(cid),
-                "status": "ok" if present else "skip",
-                "detail": f"stun_server process running" if present else "stun_server not running (STUN optional)",
-            })
-        else:
-            checks.append({
-                "id": cid,
-                "label": _health_label(cid),
-                "status": "ok" if present else "fail",
-                "detail": f"{label_name} process running" if present else f"{label_name} process not running",
-            })
+        label_name = "mongod" if name == "mongod" else f"genieacs-{name}"
+        checks.append({
+            "id": cid,
+            "label": _health_label(cid),
+            "status": "ok" if present else "fail",
+            "detail": f"{label_name} process running" if present else f"{label_name} process not running",
+        })
     return checks
 
 
@@ -4158,86 +4104,33 @@ class GenieStunInstallRequest(BaseModel):
 
 @app.post("/api/genieacs/install-stun")
 async def api_genieacs_install_stun(payload: GenieStunInstallRequest) -> dict[str, Any]:
-    """Deploy and start Python STUN server in Termux (runs outside proot for UDP visibility)."""
+    """Enable GenieACS native STUN (GENIEACS_STUN_PORT=3478) instead of
+    deploying an external Python stun_server.py. GenieACS cwmp handles STUN
+    natively via GENIEACS_STUN_PORT/GENIEACS_STUN_INTERFACE env vars and
+    --stun-port/--stun-interface CLI flags, freeing UDP 3478 for GenieACS."""
     serial = _need_device(payload.serial)
-    
+
     def _work() -> dict[str, Any]:
-        # Detect LAN IP for STUN if not provided
-        stun_listen_ip = payload.stun_listen_ip
-        if not stun_listen_ip:
-            ip_proc = adb_shell(serial, "ip -4 addr show wlan0 2>/dev/null || ip -4 addr show ap0 2>/dev/null || ip route get 1.1.1.1 2>/dev/null", timeout=10)
-            for line in (ip_proc.stdout or "").splitlines():
-                if "inet " in line:
-                    parts = line.strip().split()
-                    for idx, p in enumerate(parts):
-                        if p == "inet" and idx + 1 < len(parts):
-                            cand = parts[idx + 1].split("/")[0].strip()
-                            if _is_valid_ipv4(cand):
-                                stun_listen_ip = cand
-                                break
-                elif "src " in line:
-                    parts = line.strip().split()
-                    for idx, p in enumerate(parts):
-                        if p == "src" and idx + 1 < len(parts):
-                            cand = parts[idx + 1].strip()
-                            if _is_valid_ipv4(cand):
-                                stun_listen_ip = cand
-                                break
-                if stun_listen_ip:
-                    break
-        if not stun_listen_ip:
-            stun_listen_ip = "127.0.0.1"
-        
-        # Push STUN server script to device (runs in Termux, not proot).
-        # Resolved relative to this file so it works regardless of CWD.
-        stun_script_path = BASE_DIR / "stun_server.py"
-        termux_stun_path = "/data/data/com.termux/files/home/stun_server.py"
-        if not stun_script_path.is_file():
-            return {"ok": False, "error": f"STUN server script not found: {stun_script_path}"}
-        try:
-            run_adb(["push", str(stun_script_path), "/data/local/tmp/stun_server.py"], serial=serial, timeout=30)
-            adb_shell(serial, f"chmod 644 /data/local/tmp/stun_server.py", timeout=10)
-            # Copy to Termux home (accessible from proot)
-            run_adb(["shell", "run-as", "com.termux", "cp", "/data/local/tmp/stun_server.py", "/data/data/com.termux/files/home/stun_server.py"], serial=serial, timeout=10)
-            adb_shell(serial, f"run-as com.termux chmod +x /data/data/com.termux/files/home/stun_server.py", timeout=10)
-        except Exception as e:
-            return {"ok": False, "error": f"Failed to push STUN server script: {e}"}
-        
-        # Run the stun-install action through the control script. The server
-        # always binds 0.0.0.0:3478; the detected/public IP is only advertised.
+        # Run the stun-install action through the control script, which now
+        # verifies genieacs-cwmp is running (native STUN) and removes any
+        # stale stun_server.py so UDP 3478 is free for GenieACS.
         TOOLS_DIR.mkdir(parents=True, exist_ok=True)
         script_file = TOOLS_DIR / "control_genieacs.sh"
         full_control = CONTROL_GENIEACS_SH.replace('"$1"', "'stun-install'")
         full_control = full_control.replace('__STUN_INSTALL_IP__', '0.0.0.0')
         script_file.write_text(full_control, encoding="utf-8", newline="\n")
         res = _termux_run(serial, str(script_file), log_name="runtime.log", action_label="stun-install", stage_name="control.sh")
-        
+
         if not res.get("ok", True):
             return {"ok": False, "error": res.get("error", "Failed to start Termux command"), "details": res}
 
-        # Verify the phone's stun_server.py matches the repo version (sha256)
-        repo_sha = hashlib.sha256(stun_script_path.read_bytes()).hexdigest()
-        sha_proc = adb_shell(
-            serial,
-            "run-as com.termux sha256sum /data/data/com.termux/files/home/stun_server.py | awk '{print $1}'",
-            timeout=10,
-        )
-        phone_sha = (sha_proc.stdout or "").strip()
-        if not phone_sha:
-            return {"ok": False, "error": "Could not compute sha256 of phone stun_server.py"}
-        if repo_sha != phone_sha:
-            return {
-                "ok": False,
-                "error": f"STUN server script mismatch: repo={repo_sha} phone={phone_sha}",
-            }
-
         public_ip = _stun_public_ip()
-        advertise_ip = public_ip or stun_listen_ip
+        advertise_ip = public_ip or "0.0.0.0"
         return {
             "ok": True,
-            "message": f"STUN server installation dispatched to Termux. Listening on 0.0.0.0:3478/UDP; CPEs use {advertise_ip}:3478/UDP.",
+            "message": f"GenieACS native STUN enabled (GENIEACS_STUN_PORT=3478, GENIEACS_STUN_INTERFACE=0.0.0.0). CPEs use {advertise_ip}:3478/UDP.",
             "result": res,
-            "stun_listen_ip": stun_listen_ip,
+            "stun_listen_ip": "0.0.0.0",
             "stun_public_ip": public_ip,
         }
     return await asyncio.to_thread(_work)
@@ -4345,20 +4238,29 @@ async def api_genieacs_stun_status(serial: str) -> dict[str, Any]:
         except Exception:
             pass
 
-        script = False
+        # GenieACS native STUN: check that genieacs-cwmp is running (handles
+        # STUN natively) and UDP 3478 is listening.
+        cwmp_running = checks.get("ubuntu_run_genieacs-cwmp", {}).get("status") == "ok" or checks.get("genieacs-cwmp", {}).get("status") == "ok"
+
+        # UDP 3478 listening check comes from _pc_service_checks (ADB-side /proc/net/udp).
+        listening = checks.get("ubuntu_port_3478_udp", {}).get("status") == "ok"
+
+        # Check genieacs.env for STUN env vars (read from phone via adb).
+        stun_env_ok = False
         try:
             proc = adb_shell(
                 serial,
-                "run-as com.termux test -f /data/data/com.termux/files/home/stun_server.py "
-                "&& echo yes || echo no",
+                "grep -q '^GENIEACS_STUN_PORT=3478$' /opt/genieacs/genieacs.env 2>/dev/null && echo yes || echo no",
                 timeout=10,
             )
-            script = "yes" in (proc.stdout or "")
+            stun_env_ok = "yes" in (proc.stdout or "")
         except Exception:
             pass
 
+        stun_installed = cwmp_running or listening or stun_env_ok
+
         configured = False
-        if script or running or listening:
+        if stun_installed:
             js = (
                 'var d=db.config.findOne({_id: "cwmp.udpConnectionRequestPort"}); '
                 'print("CWMP_UDP_PORT=" + (d && d.value !== undefined ? String(d.value) : "MISSING"));'
@@ -4375,9 +4277,9 @@ async def api_genieacs_stun_status(serial: str) -> dict[str, Any]:
         return {
             "ok": True,
             "serial": serial,
-            "installed": script or running or listening,
-            "script": script,
-            "running": running,
+            "installed": stun_installed,
+            "script": stun_env_ok,
+            "running": cwmp_running,
             "listening": listening,
             "configured": configured,
             "lan_ip": lan_ip,
@@ -4441,10 +4343,26 @@ const parameters = [
   "Device.ManagementServer.STUNServerPort",
   "Device.ManagementServer.UDPConnectionRequestAddress",
   "Device.ManagementServer.ConnectionRequestUsername",
-  "Device.ManagementServer.ConnectionRequestPassword"
+  "Device.ManagementServer.ConnectionRequestPassword",
+  "Device.ManagementServer.STUNMaximumKeepAlivePeriod",
+  "Device.ManagementServer.STUNMinimumKeepAlivePeriod",
+  "InternetGatewayDevice.ManagementServer.STUNEnable",
+  "InternetGatewayDevice.ManagementServer.STUNServerAddress",
+  "InternetGatewayDevice.ManagementServer.STUNServerPort",
+  "InternetGatewayDevice.ManagementServer.UDPConnectionRequestAddress",
+  "InternetGatewayDevice.ManagementServer.ConnectionRequestUsername",
+  "InternetGatewayDevice.ManagementServer.ConnectionRequestPassword",
+  "InternetGatewayDevice.ManagementServer.STUNMaximumKeepAlivePeriod",
+  "InternetGatewayDevice.ManagementServer.STUNMinimumKeepAlivePeriod"
 ];
 for (const parameter of parameters) {
   declare(parameter, {value: now});
+}
+// Write keep-alive values (TR-111) to prevent CGNAT UDP mapping expiry.
+declare("Device.ManagementServer.STUNMaximumKeepAlivePeriod", {value: now}, {value: 15});
+declare("Device.ManagementServer.STUNMinimumKeepAlivePeriod", {value: now}, {value: 10});
+declare("InternetGatewayDevice.ManagementServer.STUNMaximumKeepAlivePeriod", {value: now}, {value: 15});
+declare("InternetGatewayDevice.ManagementServer.STUNMinimumKeepAlivePeriod", {value: now}, {value: 10});
 }'''
         provision_js = (
             'db.provisions.replaceOne('
@@ -4492,6 +4410,15 @@ for (const parameter of parameters) {
                 + json.dumps(public_ip)
                 + '});\n'
                 'declare("Device.ManagementServer.STUNServerPort", {value: now}, {value: 3478});\n'
+                'declare("Device.ManagementServer.STUNMaximumKeepAlivePeriod", {value: now}, {value: 15});\n'
+                'declare("Device.ManagementServer.STUNMinimumKeepAlivePeriod", {value: now}, {value: 10});\n'
+                'declare("InternetGatewayDevice.ManagementServer.STUNEnable", {value: now}, {value: true});\n'
+                'declare("InternetGatewayDevice.ManagementServer.STUNServerAddress", {value: now}, {value: '
+                + json.dumps(public_ip)
+                + '});\n'
+                'declare("InternetGatewayDevice.ManagementServer.STUNServerPort", {value: now}, {value: 3478});\n'
+                'declare("InternetGatewayDevice.ManagementServer.STUNMaximumKeepAlivePeriod", {value: now}, {value: 15});\n'
+                'declare("InternetGatewayDevice.ManagementServer.STUNMinimumKeepAlivePeriod", {value: now}, {value: 10});\n'
             )
             provision_js = (
                 'db.provisions.replaceOne('
@@ -4809,11 +4736,12 @@ def _build_revert_script(req: GenieRevertRequest) -> str:
 
     if req.revert_stun:
         lines += [
-            'echo "[4/6] Reverting STUN server (Termux Python)..."',
-            'pkill -f "stun_server.py" 2>/dev/null || true',
+            'echo "[4/6] Reverting STUN (cleanup external stun_server.py if present)..."',
+            '# Remove any stale external stun_server.py so UDP 3478 is free for GenieACS cwmp',
             'rm -f "/data/data/com.termux/files/home/stun_server.py"',
             'rm -f "$LOG_DIR/stun.pid" "$LOG_DIR/stun.log"',
-            'echo "Termux STUN server reverted"',
+            '# GenieACS native STUN (cwmp) is managed by start.sh; do not stop it here.',
+            'echo "STUN revert complete (GenieACS native STUN unchanged)"',
         ]
     else:
         lines += ['echo "[4/6] Skipping STUN revert."']
@@ -5236,15 +5164,58 @@ async def api_genieacs_cpe_task(payload: GenieCpeTaskRequest) -> dict[str, Any]:
     task = payload.task
     import urllib.request
     try:
-        url = f"http://127.0.0.1:7557/devices/{urllib.parse.quote(device_id)}/tasks?connection_request"
+        # Query the CPE's UDPConnectionRequestAddress to decide whether a
+        # direct UDP connection request (?connection_request) can reach it.
+        # Behind CGNAT this is usually empty, so we fall back to a plain
+        # task that GenieACS delivers on the next Periodic Inform (CPE
+        # initiates TCP to ACS on 7547, which works through CGNAT).
+        nbi_path = f"/devices/{urllib.parse.quote(device_id)}?projection=Device.ManagementServer.UDPConnectionRequestAddress"
+        nbi = await _genieacs_nbi_request(serial, "GET", nbi_path)
+        udp_addr = ""
+        if nbi.get("ok") and nbi.get("data"):
+            devices = nbi["data"] if isinstance(nbi["data"], list) else [nbi["data"]]
+            for dev in devices:
+                ms = dev.get("Device", {}).get("ManagementServer", {})
+                ura = ms.get("UDPConnectionRequestAddress", {})
+                if isinstance(ura, dict):
+                    udp_addr = ura.get("_value", "") or ""
+                break
+
+        use_connection_request = bool(udp_addr.strip())
+
+        if use_connection_request:
+            url = f"http://127.0.0.1:7557/devices/{urllib.parse.quote(device_id)}/tasks?connection_request"
+        else:
+            url = f"http://127.0.0.1:7557/devices/{urllib.parse.quote(device_id)}/tasks"
+
         if task == "reboot":
             payload_data = json.dumps({"name": "reboot"}).encode("utf-8")
         else:
             payload_data = json.dumps({"name": "refreshObject", "objectName": ""}).encode("utf-8")
-        
+
         req = urllib.request.Request(url, data=payload_data, headers={"Content-Type": "application/json"}, method="POST")
-        res = urllib.request.urlopen(req, timeout=5)
-        return {"ok": True, "status": res.status}
+        try:
+            res = urllib.request.urlopen(req, timeout=5)
+            return {
+                "ok": True,
+                "status": res.status,
+                "queued": use_connection_request is False,
+                "message": "Task sent via connection request" if use_connection_request else "Task queued — will execute on next periodic inform",
+                "udp_connection_request_address": udp_addr or None,
+            }
+        except urllib.error.HTTPError as e:
+            # HTTP 202 "Device is offline" means GenieACS accepted the task
+            # but the CPE is not currently connected; it will be delivered on
+            # the next Periodic Inform.
+            if e.code == 202 and not use_connection_request:
+                return {
+                    "ok": True,
+                    "status": 202,
+                    "queued": True,
+                    "message": "Task queued — will execute on next periodic inform",
+                    "udp_connection_request_address": udp_addr or None,
+                }
+            raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

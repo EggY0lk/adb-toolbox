@@ -128,19 +128,22 @@ The GenieACS services listen on every interface, so they are reachable on the ph
 - The WebGUI shows a copyable public URL and a **Test Reachability** button for TCP 7547.
 - **ADB tunnels** map the phone's ports to your laptop, so `http://localhost:3000` opens the GenieACS UI without touching the router.
 
-### STUN server
+### STUN server (GenieACS native)
 
-The **STUN Server** card installs and controls a small Python UDP STUN server that runs in Termux next to GenieACS. It is a separate install from the 1-Click GenieACS setup.
+The **STUN Server** card enables GenieACS's built-in STUN listener (`GENIEACS_STUN_PORT=3478`) so CPEs can reach GenieACS directly on UDP `3478`. GenieACS `genieacs-cwmp` handles STUN natively — it receives STUN Binding Requests from CPEs, extracts their public IP:port, and populates `UDPConnectionRequestAddress` and `NATDetected`. No external Python `stun_server.py` is deployed, so UDP 3478 is free for GenieACS.
 
 - CPEs must reach the phone's **Wi-Fi LAN IP** on UDP `3478` directly (same LAN); ADB port forwarding is TCP-only, so it cannot carry STUN traffic.
-- **STUN public IP** (optional): set it in the STUN card when CPEs reach the phone through a WAN address. It is used for `STUNServerAddress`, the CPE reachability note, and **Test STUN**; leave it empty to use the detected LAN IP. The server itself still binds `0.0.0.0:3478`.
+- **STUN public IP** (optional): set it in the STUN card when CPEs reach the phone through a WAN address. It is used for `STUNServerAddress`, the CPE reachability note, and **Test STUN**; leave it empty to use the detected LAN IP. GenieACS binds `0.0.0.0:3478`.
 - **Apply GenieACS Config** is idempotent and writes the settings from the STUN guide:
   - `Admin > Config`: `cwmp.udpConnectionRequestPort` = `3478`
-  - `Admin > Provisions`: `refresh_stun` (declares `Device.ManagementServer.STUNEnable`, `STUNServerAddress`, `STUNServerPort`, `UDPConnectionRequestAddress`, `ConnectionRequestUsername`, `ConnectionRequestPassword` with `value: now`)
+  - `Admin > Provisions`: `refresh_stun` (declares `Device.ManagementServer.STUNEnable`, `STUNServerAddress`, `STUNServerPort`, `UDPConnectionRequestAddress`, `ConnectionRequestUsername`, `ConnectionRequestPassword`, `STUNMaximumKeepAlivePeriod=15`, `STUNMinimumKeepAlivePeriod=10` with `value: now`)
   - `Admin > Presets`: `stun_refresh`, runs `refresh_stun` on every session
 - The provision uses TR-181 `Device.` paths. For TR-098 CPEs, change the prefix to `InternetGatewayDevice.` in the provision script.
 - **Test STUN** sends a real STUN Binding Request from the PC to the configured STUN public IP, or the phone's UDP `3478` when the public IP is empty.
-- Full Revert stops and removes the STUN server and deletes the GenieACS config, provision, and preset it added.
+- Full Revert removes stale `stun_server.py` (if present) and deletes the GenieACS config, provision, and preset it added. GenieACS native STUN (cwmp) is managed by start.sh and is not stopped by Revert.
+
+**CGNAT / connection requests behind carrier-grade NAT:**
+When `UDPConnectionRequestAddress` is empty or `NATDetected` is `false`, GenieACS cannot send a direct UDP connection request to the CPE. In this case, tasks (Refresh, Reboot) are submitted without `?connection_request` and are delivered on the CPE's next Periodic Inform (the CPE initiates TCP to GenieACS ACS on 7547, which works through CGNAT). The UI shows `"Task queued — will execute on next periodic inform"` in this case.
 
 ### Notes and limitations
 
