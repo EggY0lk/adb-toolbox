@@ -2673,35 +2673,19 @@ echo "mongod installed: $(command -v mongod) ($(mongod --version | head -n1))"
 echo "Installing GenieACS..."
 npm install -g genieacs
 
-# Install coturn (STUN server) if requested
+# Deploy Python STUN server to Termux (runs outside proot for proper UDP visibility)
 if [ "$INSTALL_STUN" = "true" ]; then
-  echo "Installing coturn (STUN server)..."
-  apt-get update && apt-get install -y coturn
-  echo "coturn installed: $(command -v turnserver 2>/dev/null || echo 'not found')"
-  
-  # Backup original config once
-  if [ ! -f /etc/turnserver.conf.backup ]; then
-    cp /etc/turnserver.conf /etc/turnserver.conf.backup 2>/dev/null || true
-    echo "Backed up original /etc/turnserver.conf"
+  echo "Deploying Python STUN server to Termux home..."
+  # The STUN server script is staged by the Python side at /data/local/tmp/stun_server.py
+  # Copy it to Termux home where it can run outside the proot
+  TERMUX_HOME="/data/data/com.termux/files/home"
+  if [ -f /data/local/tmp/stun_server.py ]; then
+    cp /data/local/tmp/stun_server.py "$TERMUX_HOME/stun_server.py"
+    chmod +x "$TERMUX_HOME/stun_server.py"
+    echo "Deployed STUN server to $TERMUX_HOME/stun_server.py"
+  else
+    echo "WARNING: /data/local/tmp/stun_server.py not found, STUN server not deployed"
   fi
-  
-  # Write STUN-only config
-  cat > /etc/turnserver.conf << TURNEOF
-listening-ip=$STUN_LISTEN_IP
-listening-port=3478
-stun-only
-no-auth
-no-tcp
-no-tls
-no-dtls
-no-cli
-pidfile=/var/run/turnserver.pid
-log-file=/var/log/turnserver.log
-simple-log
-proc-user=root
-proc-group=root
-TURNEOF
-  echo "Written /etc/turnserver.conf for STUN-only on $STUN_LISTEN_IP:3478"
 fi
 
 cat << "EOF" > /opt/genieacs/genieacs.env
@@ -2789,19 +2773,6 @@ for svc in cwmp nbi fs ui; do
   echo "genieacs-$svc: started"
 done
 
-# Start coturn (STUN server) if installed
-if [ -x /usr/bin/turnserver ] && [ -f /etc/turnserver.conf ]; then
-  pkill -x turnserver >/dev/null 2>&1 || true
-  echo "Starting turnserver (STUN)..."
-  nohup turnserver -c /etc/turnserver.conf >> /var/log/turnserver.log 2>&1 &
-  sleep 2
-  if pgrep -x turnserver >/dev/null 2>&1; then
-    echo "turnserver: started"
-  else
-    echo "WARN: turnserver failed to start; check /var/log/turnserver.log" >&2
-  fi
-fi
-
 echo "GenieACS services started successfully."
 EOF
 chmod +x /opt/genieacs/start.sh
@@ -2811,7 +2782,6 @@ cat << "EOF" > /opt/genieacs/stop.sh
 set -u
 pkill -f "genieacs-" >/dev/null 2>&1 || true
 pkill -x mongod >/dev/null 2>&1 || true
-pkill -x turnserver >/dev/null 2>&1 || true
 echo "GenieACS services stopped."
 EOF
 chmod +x /opt/genieacs/stop.sh
@@ -2899,7 +2869,7 @@ stop_keeper() {
 }
 
 stop_services() {
-  proot-distro login ubuntu -- bash -lc 'if [ -x /opt/genieacs/stop.sh ]; then /opt/genieacs/stop.sh; else pkill -f "genieacs-" >/dev/null 2>&1 || true; pkill -x mongod >/dev/null 2>&1 || true; pkill -x turnserver >/dev/null 2>&1 || true; fi' 2>/dev/null || true
+  proot-distro login ubuntu -- bash -lc 'if [ -x /opt/genieacs/stop.sh ]; then /opt/genieacs/stop.sh; else pkill -f "genieacs-" >/dev/null 2>&1 || true; pkill -x mongod >/dev/null 2>&1 || true; fi' 2>/dev/null || true
 }
 
 start_keeper() {
@@ -2935,61 +2905,60 @@ wait_udp_port() {
   return 1
 }
 
-# STUN-only control actions
+# STUN-only control actions (Termux-based Python STUN server)
 stun_install() {
   # __STUN_INSTALL_IP__ will be replaced by the Python side
-  proot-distro login ubuntu -- bash -lc '
-    STUN_LISTEN_IP="__STUN_INSTALL_IP__"
-    echo "Installing coturn (STUN server) for IP: $STUN_LISTEN_IP"
-    apt-get update && apt-get install -y coturn
-    if [ $? -ne 0 ]; then
-      echo "ERROR: Failed to install coturn" >&2
-      exit 1
-    fi
-    echo "coturn installed: $(command -v turnserver 2>/dev/null || echo \"not found\")"
-    
-    # Backup original config once
-    if [ ! -f /etc/turnserver.conf.backup ]; then
-      cp /etc/turnserver.conf /etc/turnserver.conf.backup 2>/dev/null || true
-      echo "Backed up original /etc/turnserver.conf"
-    fi
-    
-    # Write STUN-only config
-    cat > /etc/turnserver.conf << TURNEOF
-listening-ip=$STUN_LISTEN_IP
-listening-port=3478
-stun-only
-no-auth
-no-tcp
-no-tls
-no-dtls
-no-cli
-pidfile=/var/run/turnserver.pid
-log-file=/var/log/turnserver.log
-simple-log
-proc-user=root
-proc-group=root
-TURNEOF
-    echo "Written /etc/turnserver.conf for STUN-only on $STUN_LISTEN_IP:3478"
-    
-    # Start turnserver
-    pkill -x turnserver >/dev/null 2>&1 || true
-    nohup turnserver -c /etc/turnserver.conf >> /var/log/turnserver.log 2>&1 &
-    sleep 2
-    if pgrep -x turnserver >/dev/null 2>&1; then
-      echo "turnserver: started"
-      exit 0
-    else
-      echo "turnserver failed to start" >&2
-      exit 1
-    fi
-  ' 2>&1
-  return $?
+  STUN_LISTEN_IP="__STUN_INSTALL_IP__"
+  TERMUX_HOME="/data/data/com.termux/files/home"
+  echo "Installing Termux STUN server for IP: $STUN_LISTEN_IP"
+  
+  # The STUN server script should already be deployed at $TERMUX_HOME/stun_server.py
+  if [ ! -f "$TERMUX_HOME/stun_server.py" ]; then
+    echo "ERROR: STUN server script not found at $TERMUX_HOME/stun_server.py" >&2
+    exit 1
+  fi
+  
+  # Start the STUN server in background
+  pkill -f "stun_server.py" 2>/dev/null || true
+  nohup python3 "$TERMUX_HOME/stun_server.py" "$STUN_LISTEN_IP" 3478 >> "$LOG_DIR/stun.log" 2>&1 &
+  STUN_PID=$!
+  sleep 2
+  if kill -0 "$STUN_PID" 2>/dev/null; then
+    echo "$STUN_PID" > "$LOG_DIR/stun.pid"
+    echo "Termux STUN server started (PID $STUN_PID)"
+    exit 0
+  else
+    echo "Termux STUN server failed to start" >&2
+    exit 1
+  fi
 }
 
 stun_start() {
-  proot-distro login ubuntu -- bash -lc 'pkill -x turnserver >/dev/null 2>&1 || true; echo "turnserver stopped"' 2>&1
-  return $?
+  # Start the STUN server in background
+  TERMUX_HOME="/data/data/com.termux/files/home"
+  if [ ! -f "$TERMUX_HOME/stun_server.py" ]; then
+    echo "ERROR: STUN server script not found at $TERMUX_HOME/stun_server.py" >&2
+    return 1
+  fi
+  pkill -f "stun_server.py" 2>/dev/null || true
+  nohup python3 "$TERMUX_HOME/stun_server.py" 0.0.0.0 3478 >> "$LOG_DIR/stun.log" 2>&1 &
+  STUN_PID=$!
+  sleep 2
+  if kill -0 "$STUN_PID" 2>/dev/null; then
+    echo "$STUN_PID" > "$LOG_DIR/stun.pid"
+    echo "Termux STUN server started (PID $STUN_PID)"
+    return 0
+  else
+    echo "Termux STUN server failed to start" >&2
+    return 1
+  fi
+}
+
+stun_stop() {
+  pkill -f "stun_server.py" 2>/dev/null || true
+  rm -f "$LOG_DIR/stun.pid"
+  echo "Termux STUN server stopped"
+  return 0
 }
 
 set +e
@@ -3157,12 +3126,10 @@ if has_ubuntu_container; then
     fi
   done
 
-  # UDP port check for STUN (3478) from host side (Termux) - use /proc/net/udp
-  if grep -q ":0D9E " /proc/net/udp 2>/dev/null; then
-    emit ubuntu_port_3478_udp ok "127.0.0.1:3478/UDP listening (STUN)"
-  else
-    emit ubuntu_port_3478_udp skip "STUN not installed or not listening on UDP 3478"
-  fi
+  # UDP port check for STUN (3478) is done by ADB-side check (_pc_service_checks)
+  # which runs outside proot and can read /proc/net/udp reliably.
+  # Skip this check here since proot-distro login cannot read /proc/net/udp.
+  emit ubuntu_port_3478_udp skip "checked via ADB-side scan (see _pc_service_checks)"
 
   INNER='
 BT() {
@@ -3193,11 +3160,13 @@ for s in cwmp nbi fs ui; do
     emit "ubuntu_bin_$b" fail "not found in PATH"
   fi
 done
-# Check for turnserver (coturn) binary
-if command -v turnserver >/dev/null 2>&1; then
-  emit ubuntu_bin_turnserver ok "$(command -v turnserver)"
+# Check for Termux STUN server script (runs in Termux, not proot)
+# Termux home is at /data/data/com.termux/files/home
+TERMUX_HOME="/data/data/com.termux/files/home"
+if [ -f "$TERMUX_HOME/stun_server.py" ]; then
+  emit termux_stun_script ok "$TERMUX_HOME/stun_server.py"
 else
-  emit ubuntu_bin_turnserver skip "coturn not installed"
+  emit termux_stun_script skip "STUN server script not deployed"
 fi
 if command -v npm >/dev/null 2>&1; then
   root=$(BT 15 npm root -g 2>/dev/null)
@@ -3234,12 +3203,6 @@ fi
 if [ -x /opt/genieacs/start.sh ]; then emit ubuntu_start_script ok "/opt/genieacs/start.sh"; else emit ubuntu_start_script fail "missing or not executable"; fi
 if [ -f /opt/genieacs/genieacs.env ]; then emit ubuntu_env_file ok "/opt/genieacs/genieacs.env"; else emit ubuntu_env_file warn "missing (services may use defaults)"; fi
 if [ -d /data/db ]; then emit ubuntu_db_dir ok "/data/db"; else emit ubuntu_db_dir fail "missing MongoDB data directory /data/db"; fi
-# STUN config check
-if [ -f /etc/turnserver.conf ]; then
-  emit ubuntu_stun_config ok "/etc/turnserver.conf present"
-else
-  emit ubuntu_stun_config skip "no /etc/turnserver.conf (STUN not installed)"
-fi
 '
 
   # Expose the health log to the in-distro checks, then bound the whole login
@@ -3756,6 +3719,7 @@ _HEALTH_STATIC_LABELS = {
     "termux_node": "Termux package: Node.js",
     "termux_curl": "Termux package: curl",
     "termux_wget": "Termux package: wget",
+    "termux_stun_script": "Termux: STUN server script",
     "ubuntu_distro": "Ubuntu PRoot container",
     "ubuntu_npm_genieacs": "Ubuntu: GenieACS npm package",
     "ubuntu_mongo_ping": "MongoDB ping on 127.0.0.1:27017",
@@ -3764,8 +3728,8 @@ _HEALTH_STATIC_LABELS = {
     "ubuntu_db_dir": "Ubuntu: MongoDB data dir /data/db",
     "ubuntu_procps": "Ubuntu: process tools (ps)",
     "ubuntu_proot_cli": "Ubuntu: proot login / in-distro checks",
-    "ubuntu_bin_turnserver": "Ubuntu binary: turnserver",
-    "ubuntu_run_turnserver": "Ubuntu process: turnserver",
+    "ubuntu_bin_stun_server": "Ubuntu binary: stun_server",
+    "ubuntu_run_stun_server": "Ubuntu process: stun_server",
     "ubuntu_port_3478_udp": "Ubuntu port: 3478/UDP (STUN)",
     "ubuntu_stun_config": "Ubuntu: STUN config",
 }
@@ -3791,7 +3755,7 @@ def _pc_service_checks(serial: str) -> list[dict[str, Any]]:
     These still work if Termux cannot run the health script (for example if the
     Termux app ignores ADB-injected keystrokes). Process detection here is
     authoritative: ADB runs outside every proot session, so it sees the real
-    mongod/genieacs/turnserver processes even when a nested in-Termux `proot login` cannot.
+    mongod/genieacs/stun_server processes even when a nested in-Termux `proot login` cannot.
     """
     checks: list[dict[str, Any]] = []
     ports = (27017, 7547, 7557, 7567, 3000)
@@ -3834,7 +3798,7 @@ def _pc_service_checks(serial: str) -> list[dict[str, Any]]:
             fields = line.split()
             if len(fields) < 2:
                 continue
-            # fields[1] is local_address in format "0100007F:0D9E" (little-endian hex IP:port)
+            # fields[1] is local_address in format "0100007F:0D96" (little-endian hex IP:port for port 3478)
             local_addr = fields[1]
             if ":" not in local_addr:
                 continue
@@ -3871,18 +3835,18 @@ def _pc_service_checks(serial: str) -> list[dict[str, Any]]:
     process_present = {
         "mongod": any("mongod" in ln for ln in ps_text.splitlines()),
         **{svc: any(f"genieacs-{svc}" in ln for ln in ps_text.splitlines()) for svc in ("cwmp", "nbi", "fs", "ui")},
-        "turnserver": any("turnserver" in ln for ln in ps_text.splitlines()),
+        "stun_server": any("stun_server.py" in ln for ln in ps_text.splitlines()),
     }
     for name, present in process_present.items():
         cid = "ubuntu_run_mongod" if name == "mongod" else f"ubuntu_run_{name}"
-        label_name = "mongod" if name == "mongod" else f"genieacs-{name}" if name != "turnserver" else "turnserver"
-        if name == "turnserver":
+        label_name = "mongod" if name == "mongod" else f"genieacs-{name}" if name != "stun_server" else "stun_server"
+        if name == "stun_server":
             # STUN is optional; if not running, mark as skip rather than fail
             checks.append({
                 "id": cid,
                 "label": _health_label(cid),
                 "status": "ok" if present else "skip",
-                "detail": f"turnserver process running" if present else "turnserver not running (STUN optional)",
+                "detail": f"stun_server process running" if present else "stun_server not running (STUN optional)",
             })
         else:
             checks.append({
@@ -3998,11 +3962,11 @@ def _health_work(serial: str) -> dict[str, Any]:
 
     merged = {c["id"]: c for c in checks}
     for c in parsed:
-        # ADB's process scan runs outside every proot session and is therefore
+        # ADB's process/port scans run outside every proot session and are therefore
         # authoritative. Never let a nested in-Termux login's false negative
-        # overwrite a process that ADB actually saw running.
+        # overwrite a process/port that ADB actually saw running.
         existing = merged.get(c["id"])
-        if c["id"].startswith("ubuntu_run_") and existing and existing["status"] == "ok":
+        if c["id"].startswith(("ubuntu_run_", "ubuntu_port_")) and existing and existing["status"] == "ok":
             continue
         merged[c["id"]] = c
     checks = list(merged.values())
@@ -4116,7 +4080,7 @@ class GenieStunInstallRequest(BaseModel):
 
 @app.post("/api/genieacs/install-stun")
 async def api_genieacs_install_stun(payload: GenieStunInstallRequest) -> dict[str, Any]:
-    """Install coturn (STUN server) in the Ubuntu PRoot alongside GenieACS."""
+    """Deploy and start Python STUN server in Termux (runs outside proot for UDP visibility)."""
     serial = _need_device(payload.serial)
     
     def _work() -> dict[str, Any]:
@@ -4145,6 +4109,18 @@ async def api_genieacs_install_stun(payload: GenieStunInstallRequest) -> dict[st
                     break
         if not stun_listen_ip:
             stun_listen_ip = "127.0.0.1"
+        
+        # Push STUN server script to device (runs in Termux, not proot)
+        stun_script_path = "/data/local/tmp/stun_server.py"
+        termux_stun_path = "/data/data/com.termux/files/home/stun_server.py"
+        try:
+            run_adb(["push", "/data/local/tmp/stun_server.py", "/data/local/tmp/stun_server.py"], serial=serial, timeout=30)
+            adb_shell(serial, f"chmod 644 /data/local/tmp/stun_server.py", timeout=10)
+            # Copy to Termux home (accessible from proot)
+            run_adb(["shell", "run-as", "com.termux", "cp", "/data/local/tmp/stun_server.py", "/data/data/com.termux/files/home/stun_server.py"], serial=serial, timeout=10)
+            adb_shell(serial, f"run-as com.termux chmod +x /data/data/com.termux/files/home/stun_server.py", timeout=10)
+        except Exception as e:
+            return {"ok": False, "error": f"Failed to push STUN server script: {e}"}
         
         # Run the stun-install action through the control script
         TOOLS_DIR.mkdir(parents=True, exist_ok=True)
@@ -4560,20 +4536,11 @@ def _build_revert_script(req: GenieRevertRequest) -> str:
 
     if req.revert_stun:
         lines += [
-            'echo "[4/6] Reverting STUN server (coturn)..."',
-            'if command -v proot-distro >/dev/null 2>&1; then',
-            "  proot-distro login ubuntu -- bash -lc 'pkill -x turnserver >/dev/null 2>&1 || true' 2>/dev/null || true",
-            'fi',
-            'pkill -x turnserver 2>/dev/null || true',
-            'if [ -f /etc/turnserver.conf.backup ]; then',
-            "  proot-distro login ubuntu -- bash -lc 'mv /etc/turnserver.conf.backup /etc/turnserver.conf' 2>/dev/null || true",
-            '  echo "Restored original /etc/turnserver.conf from backup"',
-            'else',
-            "  proot-distro login ubuntu -- bash -lc 'rm -f /etc/turnserver.conf' 2>/dev/null || true",
-            '  echo "Removed /etc/turnserver.conf (no backup found)"',
-            'fi',
-            "  proot-distro login ubuntu -- bash -lc 'apt-get remove -y coturn 2>/dev/null || true; apt-get autoremove -y 2>/dev/null || true' 2>/dev/null || true",
-            'echo "STUN server (coturn) reverted"',
+            'echo "[4/6] Reverting STUN server (Termux Python)..."',
+            'pkill -f "stun_server.py" 2>/dev/null || true',
+            'rm -f "/data/data/com.termux/files/home/stun_server.py"',
+            'rm -f "$LOG_DIR/stun.pid" "$LOG_DIR/stun.log"',
+            'echo "Termux STUN server reverted"',
         ]
     else:
         lines += ['echo "[4/6] Skipping STUN revert."']
