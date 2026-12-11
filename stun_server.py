@@ -14,11 +14,13 @@ Prints one log line per request with flush=True.
 import socket
 import struct
 import sys
+from datetime import datetime, timezone
 
 STUN_MAGIC_COOKIE = 0x2112A442
 STUN_BINDING_REQUEST = 0x0001
 STUN_BINDING_SUCCESS = 0x0101
 XOR_MAPPED_ADDRESS = 0x0020
+MAPPED_ADDRESS = 0x0001
 
 
 def main(argv):
@@ -41,18 +43,36 @@ def main(argv):
         if msg_type != STUN_BINDING_REQUEST or magic_cookie != STUN_MAGIC_COOKIE:
             continue
 
-        # Binding Success response, same transaction ID.
-        resp = struct.pack("!HHI12s", STUN_BINDING_SUCCESS, 0, STUN_MAGIC_COOKIE, txn_id)
+        # Log raw request and attribute types/lengths after the 20-byte header.
+        attr_list = []
+        off = 20
+        while off + 4 <= len(data):
+            a_type, a_len = struct.unpack("!HH", data[off:off + 4])
+            attr_list.append("0x%04x(len %d)" % (a_type, a_len))
+            off += 4 + ((a_len + 3) & ~3)
+        print("%s STUN Binding Request from %s:%d -> Binding Success req=%s attrs=%s" % (
+            datetime.now(timezone.utc).isoformat(), addr[0], addr[1], data.hex(), " ".join(attr_list)), flush=True)
 
-        # XOR-MAPPED-ADDRESS attribute: family=0x01, pad=0x00, XOR'd port, XOR'd IPv4.
+        # XOR-MAPPED-ADDRESS attribute: reserved=0x00, family=0x01 (RFC 5389),
+        # XOR'd port, XOR'd IPv4.
         client_ip = socket.inet_aton(addr[0])
         xor_ip = struct.unpack("!I", client_ip)[0] ^ STUN_MAGIC_COOKIE
         xor_port = addr[1] ^ (STUN_MAGIC_COOKIE >> 16)
-        attr = struct.pack("!BBH4s", 0x01, 0x00, xor_port, struct.pack("!I", xor_ip))
-        resp += struct.pack("!HH", XOR_MAPPED_ADDRESS, len(attr)) + attr
+        xor_value = struct.pack("!BBH4s", 0x00, 0x01, xor_port, struct.pack("!I", xor_ip))
+        xor_attr = struct.pack("!HH", XOR_MAPPED_ADDRESS, len(xor_value)) + xor_value
+
+        # MAPPED-ADDRESS attribute: reserved=0x00, family=0x01, plain port,
+        # plain IPv4.
+        mapped_value = struct.pack("!BBH4s", 0x00, 0x01, addr[1], client_ip)
+        mapped_attr = struct.pack("!HH", MAPPED_ADDRESS, len(mapped_value)) + mapped_value
+
+        attrs = xor_attr + mapped_attr
+
+        # Binding Success response, header message-length = byte length of attrs.
+        resp = struct.pack("!HHI12s", STUN_BINDING_SUCCESS, len(attrs), STUN_MAGIC_COOKIE, txn_id)
+        resp += attrs
 
         sock.sendto(resp, addr)
-        print("STUN Binding Request from %s:%d -> Binding Success" % (addr[0], addr[1]), flush=True)
 
 
 if __name__ == "__main__":

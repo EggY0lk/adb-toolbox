@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import hashlib
 import csv
 import io
 import ipaddress
@@ -2932,26 +2933,48 @@ stun_install() {
   STUN_LISTEN_IP="__STUN_INSTALL_IP__"
   TERMUX_HOME="/data/data/com.termux/files/home"
   echo "Installing Termux STUN server on $STUN_LISTEN_IP:3478"
-  
+
   # The STUN server script should already be deployed at $TERMUX_HOME/stun_server.py
   if [ ! -f "$TERMUX_HOME/stun_server.py" ]; then
     echo "ERROR: STUN server script not found at $TERMUX_HOME/stun_server.py" >&2
     exit 1
   fi
-  
-  # Start the STUN server in background
+
+  # Resolve python3 absolute path (fall back to PATH lookup if not present)
+  PYTHON3="/data/data/com.termux/files/usr/bin/python3"
+  if [ ! -x "$PYTHON3" ]; then
+    PYTHON3="python3"
+  fi
+
+  # Kill every existing stun_server.py process and wait until none remain
   pkill -f "stun_server.py" 2>/dev/null || true
-  nohup python3 "$TERMUX_HOME/stun_server.py" "$STUN_LISTEN_IP" 3478 >> "$LOG_DIR/stun.log" 2>&1 &
-  STUN_PID=$!
-  sleep 2
-  if kill -0 "$STUN_PID" 2>/dev/null; then
-    echo "$STUN_PID" > "$LOG_DIR/stun.pid"
-    echo "Termux STUN server started (PID $STUN_PID)"
-    exit 0
-  else
-    echo "Termux STUN server failed to start" >&2
+  for i in $(seq 1 20); do
+    if ! pgrep -f "stun_server.py" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.5
+  done
+  if pgrep -f "stun_server.py" >/dev/null 2>&1; then
+    echo "ERROR: could not kill existing stun_server.py processes" >&2
     exit 1
   fi
+
+  # Start the STUN server in background
+  nohup "$PYTHON3" "$TERMUX_HOME/stun_server.py" "$STUN_LISTEN_IP" 3478 >> "$LOG_DIR/stun.log" 2>&1 &
+  STUN_PID=$!
+  sleep 1
+
+  # Verify exactly one stun_server.py process is running
+  COUNT=$(pgrep -f "stun_server.py" 2>/dev/null | wc -l)
+  COUNT=$(echo "$COUNT" | tr -d ' ')
+  if [ "$COUNT" -ne 1 ]; then
+    echo "ERROR: expected 1 stun_server.py process, found $COUNT" >&2
+    exit 1
+  fi
+
+  echo "$STUN_PID" > "$LOG_DIR/stun.pid"
+  echo "Termux STUN server started (PID $STUN_PID)"
+  exit 0
 }
 
 stun_start() {
@@ -2961,18 +2984,41 @@ stun_start() {
     echo "ERROR: STUN server script not found at $TERMUX_HOME/stun_server.py" >&2
     return 1
   fi
+
+  # Resolve python3 absolute path (fall back to PATH lookup if not present)
+  PYTHON3="/data/data/com.termux/files/usr/bin/python3"
+  if [ ! -x "$PYTHON3" ]; then
+    PYTHON3="python3"
+  fi
+
+  # Kill every existing stun_server.py process and wait until none remain
   pkill -f "stun_server.py" 2>/dev/null || true
-  nohup python3 "$TERMUX_HOME/stun_server.py" 0.0.0.0 3478 >> "$LOG_DIR/stun.log" 2>&1 &
-  STUN_PID=$!
-  sleep 2
-  if kill -0 "$STUN_PID" 2>/dev/null; then
-    echo "$STUN_PID" > "$LOG_DIR/stun.pid"
-    echo "Termux STUN server started (PID $STUN_PID)"
-    return 0
-  else
-    echo "Termux STUN server failed to start" >&2
+  for i in $(seq 1 20); do
+    if ! pgrep -f "stun_server.py" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.5
+  done
+  if pgrep -f "stun_server.py" >/dev/null 2>&1; then
+    echo "ERROR: could not kill existing stun_server.py processes" >&2
     return 1
   fi
+
+  nohup "$PYTHON3" "$TERMUX_HOME/stun_server.py" 0.0.0.0 3478 >> "$LOG_DIR/stun.log" 2>&1 &
+  STUN_PID=$!
+  sleep 1
+
+  # Verify exactly one stun_server.py process is running
+  COUNT=$(pgrep -f "stun_server.py" 2>/dev/null | wc -l)
+  COUNT=$(echo "$COUNT" | tr -d ' ')
+  if [ "$COUNT" -ne 1 ]; then
+    echo "ERROR: expected 1 stun_server.py process, found $COUNT" >&2
+    return 1
+  fi
+
+  echo "$STUN_PID" > "$LOG_DIR/stun.pid"
+  echo "Termux STUN server started (PID $STUN_PID)"
+  return 0
 }
 
 stun_stop() {
@@ -4168,7 +4214,23 @@ async def api_genieacs_install_stun(payload: GenieStunInstallRequest) -> dict[st
         
         if not res.get("ok", True):
             return {"ok": False, "error": res.get("error", "Failed to start Termux command"), "details": res}
-        
+
+        # Verify the phone's stun_server.py matches the repo version (sha256)
+        repo_sha = hashlib.sha256(stun_script_path.read_bytes()).hexdigest()
+        sha_proc = adb_shell(
+            serial,
+            "run-as com.termux sha256sum /data/data/com.termux/files/home/stun_server.py | awk '{print $1}'",
+            timeout=10,
+        )
+        phone_sha = (sha_proc.stdout or "").strip()
+        if not phone_sha:
+            return {"ok": False, "error": "Could not compute sha256 of phone stun_server.py"}
+        if repo_sha != phone_sha:
+            return {
+                "ok": False,
+                "error": f"STUN server script mismatch: repo={repo_sha} phone={phone_sha}",
+            }
+
         public_ip = _stun_public_ip()
         advertise_ip = public_ip or stun_listen_ip
         return {
