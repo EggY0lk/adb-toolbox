@@ -1,4 +1,11 @@
-# ADB Toolbox
+# adb-toolbox
+
+![Python](https://img.shields.io/badge/python-3776AB?style=flat-square&labelColor=1a1b26&logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/fastapi-009688?style=flat-square&labelColor=1a1b26&logo=fastapi&logoColor=white)
+![Tailwind](https://img.shields.io/badge/tailwindcss-06B6D4?style=flat-square&labelColor=1a1b26&logo=tailwindcss&logoColor=white)
+![Node.js](https://img.shields.io/badge/node.js-339933?style=flat-square&labelColor=1a1b26&logo=nodedotjs&logoColor=white)
+![ADB](https://img.shields.io/badge/adb-4285F4?style=flat-square&labelColor=1a1b26&logo=android&logoColor=white)
+![License](https://img.shields.io/badge/license-MIT-7aa2f7?style=flat-square&labelColor=1a1b26)
 
 A single, local web dashboard that puts several Android-over-ADB tools behind a modular hub.
 
@@ -152,12 +159,16 @@ When `UDPConnectionRequestAddress` is empty or `NATDetected` is `false`, GenieAC
 - Commands are typed into Termux, so a job only starts if Termux is open, unlocked, and focused on the shell prompt. If typing fails, the dashboard exposes a copyable one-line command.
 - The **Full Revert** removes everything the 1-Click Provision installed and restores captured device settings. Termux-side steps also require Termux to be visible and unlocked.
 
-## Notes
+## Security
 
-- The app binds to `127.0.0.1` by default and is intended for local use.
-- Speedtest runs the official Ookla CLI on the phone via `adb shell` (no UI scraping). The Android-patched binary and CA bundle are written to `/data/local/tmp/` on the device.
-- Wi-Fi `cmd wifi connect-network` behaviour varies by Android version / OEM; some builds ignore `-b`. BSSIDs are normalized to lowercase.
-- `static/app.css` and `static/chart.umd.min.js` are vendored; Node is only needed to rebuild CSS (`npm install && npm run build:css`).
+- Binds to `127.0.0.1` by default, no authentication (`--host 0.0.0.0` for trusted LAN only)
+- Ookla license/GDPR acceptance handled during provisioning
+- Inputs validated via Pydantic models
+- ADB commands executed via `spawn` with argument arrays (no shell interpolation)
+
+## Screenshots
+
+<!-- TODO: Add screenshots of hub with tool switcher, Wi-Fi Manager scan results, Speedtest Lab live telemetry, GenieACS Lab health check -->
 
 ## Adding a tool (modular)
 
