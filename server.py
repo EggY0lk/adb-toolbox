@@ -4292,33 +4292,34 @@ async def api_genieacs_stun_status(serial: str) -> dict[str, Any]:
 
 @app.post("/api/genieacs/apply-stun-config")
 async def api_genieacs_apply_stun_config(payload: GenieDeviceRequest) -> dict[str, Any]:
-    """Apply STUN-related configuration to GenieACS via NBI and MongoDB.
-    
+    """Apply STUN-related configuration to GenieACS via NBI API.
+
+    Upserts provisions and presets via PUT /provisions/<name> and PUT /presets/<name>
+    on the GenieACS NBI (http://127.0.0.1:7557). STUNServerAddress is derived
+    dynamically from ManagementServer.URL at CPE runtime — no hardcoded IP.
+
     This is idempotent and safe to run multiple times.
     """
     serial = _need_device(payload.serial)
-    
+
     def _work() -> dict[str, Any]:
         results: list[dict[str, Any]] = []
 
-        def _run_mongo(js: str, timeout: int = 45) -> dict[str, Any]:
-            return _run_genieacs_mongo(
-                serial, js, timeout=timeout, remote_name="adb_toolbox_stun_config.js"
-            )
-
-        def _record(step: str, marker: str, res: dict[str, Any] | None = None, error: Exception | None = None) -> None:
+        def _record(step: str, ok: bool, output: str | None = None, error: Exception | None = None) -> None:
             if error is not None:
                 results.append({"step": step, "ok": False, "error": str(error)})
                 return
-            assert res is not None
-            out = res["stdout"]
-            ok = marker in out
             results.append({
                 "step": step,
                 "ok": ok,
-                "output": out if ok else None,
-                "error": None if ok else (out or res["stderr"] or "value not confirmed in MongoDB"),
+                "output": output,
+                "error": None if ok else (output or "value not confirmed via NBI"),
             })
+
+        def _nbi_put(path: str, body: dict[str, Any]) -> dict[str, Any]:
+            return _genieacs_nbi_request(
+                serial, "PUT", path, body=json.dumps(body)
+            )
 
         # 1. Admin > Config listing: cwmp.udpConnectionRequestPort = 3478
         config_js = (
@@ -4330,123 +4331,108 @@ async def api_genieacs_apply_stun_config(payload: GenieDeviceRequest) -> dict[st
         )
         step = "config cwmp.udpConnectionRequestPort=3478"
         try:
-            _record(step, "CWMP_UDP_PORT=3478", _run_mongo(config_js))
+            res = _run_genieacs_mongo(serial, config_js)
+            ok = "CWMP_UDP_PORT=3478" in (res.get("stdout") or "")
+            _record(step, ok, res.get("stdout") if ok else None)
         except Exception as e:
             _record(step, "", error=e)
 
-        # 2. Admin > Provisions: refresh_stun (exact script from the STUN guide)
+        # 2. Admin > Provisions: set_stun (derives STUNServerAddress from ManagementServer.URL at CPE runtime)
+        set_stun_script = (
+            'const now = Date.now();\n'
+            'const prefixes = ["Device.ManagementServer", "InternetGatewayDevice.ManagementServer"];\n'
+            'for (const p of prefixes) {\n'
+            '  const urlParam = declare(p + ".URL", {value: now});\n'
+            '  const acsUrl = urlParam.value ? urlParam.value[0] : "";\n'
+            '  const match = acsUrl.match(/^https?:\\/\\/([^:/]+)/i);\n'
+            '  if (match && match[1]) {\n'
+            '    declare(p + ".STUNEnable", {value: now}, {value: true});\n'
+            '    declare(p + ".STUNServerAddress", {value: now}, {value: match[1]});\n'
+            '    declare(p + ".STUNServerPort", {value: now}, {value: 3478});\n'
+            '    declare(p + ".STUNMinimumKeepAlivePeriod", {value: now}, {value: 10});\n'
+            '    declare(p + ".STUNMaximumKeepAlivePeriod", {value: now}, {value: 15});\n'
+            '  }\n'
+            '}\n'
+        )
+        set_stun_body = {
+            "_id": "set_stun",
+            "name": "set_stun",
+            "script": set_stun_script,
+        }
+        step = "provision set_stun"
+        try:
+            res = _nbi_put("/provisions/set_stun", set_stun_body)
+            ok = res.get("ok", False)
+            _record(step, ok, res.get("raw") or str(res.get("data")) if ok else None)
+        except Exception as e:
+            _record(step, "", error=e)
+
+        # 3. Admin > Provisions: refresh_stun (reads fresh STUN/NAT/connection-request params on every Inform)
         refresh_stun_script = '''// Read fresh values during each TR-069 session.
 const now = Date.now();
-const parameters = [
-  "Device.ManagementServer.STUNEnable",
-  "Device.ManagementServer.STUNServerAddress",
-  "Device.ManagementServer.STUNServerPort",
-  "Device.ManagementServer.UDPConnectionRequestAddress",
-  "Device.ManagementServer.ConnectionRequestUsername",
-  "Device.ManagementServer.ConnectionRequestPassword",
-  "Device.ManagementServer.STUNMaximumKeepAlivePeriod",
-  "Device.ManagementServer.STUNMinimumKeepAlivePeriod",
-  "InternetGatewayDevice.ManagementServer.STUNEnable",
-  "InternetGatewayDevice.ManagementServer.STUNServerAddress",
-  "InternetGatewayDevice.ManagementServer.STUNServerPort",
-  "InternetGatewayDevice.ManagementServer.UDPConnectionRequestAddress",
-  "InternetGatewayDevice.ManagementServer.ConnectionRequestUsername",
-  "InternetGatewayDevice.ManagementServer.ConnectionRequestPassword",
-  "InternetGatewayDevice.ManagementServer.STUNMaximumKeepAlivePeriod",
-  "InternetGatewayDevice.ManagementServer.STUNMinimumKeepAlivePeriod"
+const prefixes = ["Device.ManagementServer", "InternetGatewayDevice.ManagementServer"];
+const fields = [
+  "STUNEnable",
+  "STUNServerAddress",
+  "STUNServerPort",
+  "STUNMinimumKeepAlivePeriod",
+  "STUNMaximumKeepAlivePeriod",
+  "UDPConnectionRequestAddress",
+  "NATDetected",
+  "ConnectionRequestUsername",
+  "ConnectionRequestPassword"
 ];
-for (const parameter of parameters) {
-  declare(parameter, {value: now});
-}
-// Write keep-alive values (TR-111) to prevent CGNAT UDP mapping expiry.
-declare("Device.ManagementServer.STUNMaximumKeepAlivePeriod", {value: now}, {value: 15});
-declare("Device.ManagementServer.STUNMinimumKeepAlivePeriod", {value: now}, {value: 10});
-declare("InternetGatewayDevice.ManagementServer.STUNMaximumKeepAlivePeriod", {value: now}, {value: 15});
-declare("InternetGatewayDevice.ManagementServer.STUNMinimumKeepAlivePeriod", {value: now}, {value: 10});
+for (const p of prefixes) {
+  for (const f of fields) {
+    declare(p + "." + f, {value: now});
+  }
 }'''
-        provision_js = (
-            'db.provisions.replaceOne('
-            '{_id: "refresh_stun"}, '
-            '{_id: "refresh_stun", script: ' + json.dumps(refresh_stun_script) + '}, '
-            '{upsert: true}); '
-            'var prov = db.provisions.findOne({_id: "refresh_stun"}); '
-            'print("PROVISION=" + (prov && prov.script && prov.script.indexOf("STUNEnable") >= 0 ? "ok" : "MISSING"));'
-        )
+        refresh_stun_body = {
+            "_id": "refresh_stun",
+            "name": "refresh_stun",
+            "script": refresh_stun_script,
+        }
         step = "provision refresh_stun"
         try:
-            _record(step, "PROVISION=ok", _run_mongo(provision_js))
+            res = _nbi_put("/provisions/refresh_stun", refresh_stun_body)
+            ok = res.get("ok", False)
+            _record(step, ok, res.get("raw") or str(res.get("data")) if ok else None)
         except Exception as e:
             _record(step, "", error=e)
 
-        # 3. Admin > Presets: stun_refresh runs provision refresh_stun every session
-        preset_js = (
-            'db.presets.replaceOne('
-            '{_id: "stun_refresh"}, '
-            '{_id: "stun_refresh", weight: 0, channel: "default", events: {}, '
-            'precondition: "", configurations: [{type: "provision", name: "refresh_stun"}]}, '
-            '{upsert: true}); '
-            'var preset = db.presets.findOne({_id: "stun_refresh"}); '
-            'print("PRESET=" + (preset && preset.configurations && preset.configurations.length ? "ok" : "MISSING"));'
-        )
-        step = "preset stun_refresh"
-        try:
-            _record(step, "PRESET=ok", _run_mongo(preset_js))
-        except Exception as e:
-            _record(step, "", error=e)
-
-        # 4. Admin > Provisions: set_stun (pushes public STUN address to CPEs)
-        public_ip = _stun_public_ip()
-        if not public_ip:
-            results.append({
-                "step": "provision set_stun",
-                "ok": False,
-                "error": "Set the STUN public IP first",
-            })
-        else:
-            set_stun_script = (
-                'const now = Date.now();\n'
-                'declare("Device.ManagementServer.STUNEnable", {value: now}, {value: true});\n'
-                'declare("Device.ManagementServer.STUNServerAddress", {value: now}, {value: '
-                + json.dumps(public_ip)
-                + '});\n'
-                'declare("Device.ManagementServer.STUNServerPort", {value: now}, {value: 3478});\n'
-                'declare("Device.ManagementServer.STUNMaximumKeepAlivePeriod", {value: now}, {value: 15});\n'
-                'declare("Device.ManagementServer.STUNMinimumKeepAlivePeriod", {value: now}, {value: 10});\n'
-                'declare("InternetGatewayDevice.ManagementServer.STUNEnable", {value: now}, {value: true});\n'
-                'declare("InternetGatewayDevice.ManagementServer.STUNServerAddress", {value: now}, {value: '
-                + json.dumps(public_ip)
-                + '});\n'
-                'declare("InternetGatewayDevice.ManagementServer.STUNServerPort", {value: now}, {value: 3478});\n'
-                'declare("InternetGatewayDevice.ManagementServer.STUNMaximumKeepAlivePeriod", {value: now}, {value: 15});\n'
-                'declare("InternetGatewayDevice.ManagementServer.STUNMinimumKeepAlivePeriod", {value: now}, {value: 10});\n'
-            )
-            provision_js = (
-                'db.provisions.replaceOne('
-                '{_id: "set_stun"}, '
-                '{_id: "set_stun", script: ' + json.dumps(set_stun_script) + '}, '
-                '{upsert: true}); '
-                'var prov = db.provisions.findOne({_id: "set_stun"}); '
-                'print("PROVISION=" + (prov && prov.script && prov.script.indexOf("STUNServerAddress") >= 0 ? "ok" : "MISSING"));'
-            )
-            step = "provision set_stun"
-            try:
-                _record(step, "PROVISION=ok", _run_mongo(provision_js))
-            except Exception as e:
-                _record(step, "", error=e)
-
-        # 5. Admin > Presets: set_stun runs provision set_stun every session
-        preset_js = (
-            'db.presets.replaceOne('
-            '{_id: "set_stun"}, '
-            '{_id: "set_stun", weight: 0, channel: "default", events: {}, '
-            'precondition: "", configurations: [{type: "provision", name: "set_stun"}]}, '
-            '{upsert: true}); '
-            'var preset = db.presets.findOne({_id: "set_stun"}); '
-            'print("PRESET=" + (preset && preset.configurations && preset.configurations.length ? "ok" : "MISSING"));'
-        )
+        # 4. Admin > Presets: set_stun (weight 10, runs on BOOT and PERIODIC — executes before stun_refresh)
+        set_stun_preset_body = {
+            "_id": "set_stun",
+            "name": "set_stun",
+            "weight": 10,
+            "channel": "default",
+            "events": {"1 BOOT": True, "2 PERIODIC": True},
+            "precondition": "",
+            "configurations": [{"type": "provision", "name": "set_stun"}],
+        }
         step = "preset set_stun"
         try:
-            _record(step, "PRESET=ok", _run_mongo(preset_js))
+            res = _nbi_put("/presets/set_stun", set_stun_preset_body)
+            ok = res.get("ok", False)
+            _record(step, ok, res.get("raw") or str(res.get("data")) if ok else None)
+        except Exception as e:
+            _record(step, "", error=e)
+
+        # 5. Admin > Presets: stun_refresh (weight 20, runs on PERIODIC — executes after set_stun)
+        stun_refresh_preset_body = {
+            "_id": "stun_refresh",
+            "name": "stun_refresh",
+            "weight": 20,
+            "channel": "default",
+            "events": {"2 PERIODIC": True},
+            "precondition": "",
+            "configurations": [{"type": "provision", "name": "refresh_stun"}],
+        }
+        step = "preset stun_refresh"
+        try:
+            res = _nbi_put("/presets/stun_refresh", stun_refresh_preset_body)
+            ok = res.get("ok", False)
+            _record(step, ok, res.get("raw") or str(res.get("data")) if ok else None)
         except Exception as e:
             _record(step, "", error=e)
 
@@ -4459,8 +4445,14 @@ declare("InternetGatewayDevice.ManagementServer.STUNMinimumKeepAlivePeriod", {va
             }
         return {
             "ok": True,
-            "message": "STUN config applied to GenieACS (config, provision, preset).",
+            "message": "STUN config applied to GenieACS via NBI (provisions set_stun/refresh_stun, presets set_stun(st weight 10)/stun_refresh(weight 20)).",
             "steps": results,
+            "applied": {
+                "provision_set_stun": next((r for r in results if r["step"] == "provision set_stun"), {}).get("ok", False),
+                "provision_refresh_stun": next((r for r in results if r["step"] == "provision refresh_stun"), {}).get("ok", False),
+                "preset_set_stun": next((r for r in results if r["step"] == "preset set_stun"), {}).get("ok", False),
+                "preset_stun_refresh": next((r for r in results if r["step"] == "preset stun_refresh"), {}).get("ok", False),
+            },
         }
 
     return await asyncio.to_thread(_work)

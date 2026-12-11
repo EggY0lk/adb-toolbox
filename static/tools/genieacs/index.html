@@ -184,29 +184,48 @@
               <div class="bg-black/30 p-3 rounded border border-white/5 font-mono whitespace-pre-wrap overflow-x-auto">
 <b>Admin &gt; Config</b> → key: <code class="text-cyan-300">cwmp.udpConnectionRequestPort</code> = <code class="text-emerald-300">3478</code>
 
-<b>Admin &gt; Provisions</b> → new provision <code class="text-cyan-300">refresh_stun</code>:
+<b>Admin &gt; Provisions</b> → new provision <code class="text-cyan-300">set_stun</code> (derives STUNServerAddress from ManagementServer.URL at CPE runtime):
 <pre class="mt-1 text-slate-300"><code class="text-emerald-300">const now = Date.now();
-const parameters = [
-  "Device.ManagementServer.STUNEnable",
-  "Device.ManagementServer.STUNServerAddress",
-  "Device.ManagementServer.STUNServerPort",
-  "Device.ManagementServer.UDPConnectionRequestAddress",
-  "Device.ManagementServer.ConnectionRequestUsername",
-  "Device.ManagementServer.ConnectionRequestPassword"
-];
-for (const parameter of parameters) {
-  declare(parameter, {value: now});
+const prefixes = ["Device.ManagementServer", "InternetGatewayDevice.ManagementServer"];
+
+for (const p of prefixes) {
+  const urlParam = declare(p + ".URL", {value: now});
+  const acsUrl = urlParam.value ? urlParam.value[0] : "";
+  const match = acsUrl.match(/^https?:\/\/([^:/]+)/i);
+  if (match && match[1]) {
+    declare(p + ".STUNEnable", {value: now}, {value: true});
+    declare(p + ".STUNServerAddress", {value: now}, {value: match[1]});
+    declare(p + ".STUNServerPort", {value: now}, {value: 3478});
+    declare(p + ".STUNMinimumKeepAlivePeriod", {value: now}, {value: 10});
+    declare(p + ".STUNMaximumKeepAlivePeriod", {value: now}, {value: 15});
+  }
 }</code></pre>
 
-<b>Admin &gt; Presets</b> → new preset <code class="text-cyan-300">stun_refresh</code>:
-<pre class="mt-1 text-slate-300"><code class="text-emerald-300">{ "weight": 0, "channel": "default", "events": {}, "precondition": "", "configurations": [{ "type": "provision", "name": "refresh_stun" }] }</code></pre>
+<b>Admin &gt; Provisions</b> → new provision <code class="text-cyan-300">refresh_stun</code> (reads fresh STUN/NAT/connection-request params on every Inform):
+<pre class="mt-1 text-slate-300"><code class="text-emerald-300">const now = Date.now();
+const prefixes = ["Device.ManagementServer", "InternetGatewayDevice.ManagementServer"];
+const fields = [
+  "STUNEnable",
+  "STUNServerAddress",
+  "STUNServerPort",
+  "STUNMinimumKeepAlivePeriod",
+  "STUNMaximumKeepAlivePeriod",
+  "UDPConnectionRequestAddress",
+  "NATDetected",
+  "ConnectionRequestUsername",
+  "ConnectionRequestPassword"
+];
+for (const p of prefixes) {
+  for (const f of fields) {
+    declare(p + "." + f, {value: now});
+  }
+}</code></pre>
 
-<b>Optional: push STUN settings to devices</b> (provision <code class="text-cyan-300">set_stun</code> + preset <code class="text-cyan-300">set_stun</code>):
-<pre class="mt-1 text-slate-300"><code class="text-emerald-300">declare("<prefix>ManagementServer.STUNEnable", {value: Date.now()}, {value: true});
-declare("<prefix>ManagementServer.STUNServerAddress", {value: Date.now()}, {value: "<span id="stun-manual-ip" class="text-emerald-300">—</span>"});
-declare("<prefix>ManagementServer.STUNServerPort", {value: Date.now()}, {value: 3478});
-declare("<prefix>ManagementServer.STUNMaximumKeepAlivePeriod", {value: Date.now()}, {value: 15});
-declare("<prefix>ManagementServer.STUNMinimumKeepAlivePeriod", {value: Date.now()}, {value: 10});</code></pre>
+<b>Admin &gt; Presets</b> → new preset <code class="text-cyan-300">set_stun</code> (weight 10, runs on BOOT + PERIODIC — executes before stun_refresh):
+<pre class="mt-1 text-slate-300"><code class="text-emerald-300">{ "weight": 10, "channel": "default", "events": { "1 BOOT": true, "2 PERIODIC": true }, "precondition": "", "configurations": [{ "type": "provision", "name": "set_stun" }] }</code></pre>
+
+<b>Admin &gt; Presets</b> → new preset <code class="text-cyan-300">stun_refresh</code> (weight 20, runs on PERIODIC — executes after set_stun):
+<pre class="mt-1 text-slate-300"><code class="text-emerald-300">{ "weight": 20, "channel": "default", "events": { "2 PERIODIC": true }, "precondition": "", "configurations": [{ "type": "provision", "name": "refresh_stun" }] }</code></pre>
               </div>
               <p class="text-[10px] text-slate-500"><span class="text-amber-300">Note:</span> Replace <code class="font-mono"><prefix></code> with <code class="font-mono text-cyan-300">Device.</code> (TR-181) or <code class="font-mono text-cyan-300">InternetGatewayDevice.</code> (TR-098) depending on your CPE data model.</p>
             </div>
