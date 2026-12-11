@@ -58,7 +58,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 APP_NAME = "ADB Toolbox"
-APP_VERSION = "1.3.1"
+APP_VERSION = "1.3.2"
 BIND_HOST = "127.0.0.1"
 BIND_PORT = 8080
 
